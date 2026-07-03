@@ -28,10 +28,12 @@ Rules Claude MUST follow every time it delegates to agy:
    e. `.agy_done` marker (optional): append "write DONE to `.agy_done` when finished"
       to the prompt for an explicit signal on long tasks.
 
-3. **Timeout sizing** — calibrate per task complexity:
-   - Single-file edit  : 120 s
-   - Multi-file refactor: 240 s
-   - Install / build   : 360 s
+3. **Timeout sizing** — NEVER set below 180 s (3 min). agy's cold start plus even a
+   single file write routinely blows past 120 s, so 120 is not a safe floor. For any
+   long-context task — large prompts, whole-file rewrites, bulk/multi-file edits,
+   install/build — use 300 s (5 min) or more.
+   - Simple / single-file edit  : >= 180 s (3 min)
+   - Long context / bulk / build : >= 300 s (5 min)
 
 4. **Idempotent prompts** — phrase tasks as "ensure X exists / is set to Y" so a
    retry is always safe, never duplicating work.
@@ -123,6 +125,8 @@ async def ask_antigravity(
                       analysis. Reference the file path inside `prompt` — there is no
                       separate upload mechanism.
         timeout:      Hard cap in seconds before the call is abandoned (default 120).
+                      Set at least 180 (3 min) for any real task; 300+ (5 min) for
+                      long-context or bulk work. 120 is too low and routinely times out.
         conversation: Conversation id to resume; omit to start a fresh conversation.
         working_dir:  Optional working directory path to run the command in.
 
@@ -246,6 +250,9 @@ async def get_quota() -> dict:
 
     Starts agy headlessly, queries RetrieveUserQuotaSummary, then kills agy.
     Takes ~15-20 s. Returns None values if gRPC is unavailable.
+
+    If the result is {"quota": null}, gRPC failed because Agy is not logged in.
+    Stop and notify the user to log in: run `agy login` or open Agy and sign in.
 
     IMPORTANT: weekly_pct and fiveh_pct are REMAINING quota percentages (not used).
     100% = fully available. 0% = exhausted.
