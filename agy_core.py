@@ -844,33 +844,56 @@ def _parse_quota_proto(data: bytes) -> dict | None:
     return result or None
 
 
-def get_quota_summary() -> dict | None:
-    """Fetch Weekly/Five-Hour group quota from an already-running agy's gRPC server.
+def _local_listen_ports() -> set[int]:
+    """All 127.0.0.1 LISTEN ports, NOT filtered by pid.
 
-    Reuse-only: attaches to an existing agy/Antigravity language server and calls
-    RetrieveUserQuotaSummary. Returns None (no data) when no agy is running.
-
-    We deliberately do NOT cold-spawn agy here. Cold-booting agy launches its
-    entire configured MCP-server fleet as child processes (conhost + several
-    python servers), one of which flashes a visible console window — the root
-    cause of the recurring black-window flash. No spawn ⇒ no flash, and no
-    wasteful full-stack boot just to read a quota number.
-    Trade-off: live quota is unavailable while agy isn't running (caller shows a
-    hint), and the reused value reflects the running agy's last refresh.
+    Inside a headless MCP server psutil often returns conn.pid == None, so any
+    pid-filtered scan (like _listen_ports) drops every port. Diffing the full
+    set before/after a spawn is robust to that — this is why the quota path
+    can't reuse _find_existing_grpc_port's pid-based discovery.
     """
-    if grpc is None or not os.path.isfile(AGY_BIN):
-        return None
+    import psutil
+    try:
+        return {c.laddr.port for c in psutil.net_connections(kind="inet")
+                if c.status == "LISTEN" and c.laddr.ip == "127.0.0.1"}
+    except Exception:
+        return set()
 
-    grpc_port, cert_pem = _find_existing_grpc_port()
-    if grpc_port is None:
-        return None
 
+def _spawn_agy_hidden() -> tuple | None:
+    """Spawn a bare `agy` on a fresh hidden desktop. Returns (hProcess, hThread,
+    hdesk, pid) or None.
+
+    The full `agy` (unlike the warm ConPTY agy) boots its language server, which
+    binds the gRPC port the quota RPC needs. Its MCP-fleet children land on the
+    off-screen desktop, so nothing flashes on the real desktop. Caller must kill
+    the process tree and CloseDesktop.
+    """
+    name = f"agy_quota_{os.getpid()}_{int(time.time()*1000) % 100000}"
+    hdesk = ctypes.windll.user32.CreateDesktopW(name, None, None, 0, 0x01FF, None)
+    if not hdesk:
+        return None
+    si = _STARTUPINFOW(); si.cb = ctypes.sizeof(si); si.lpDesktop = name; si.dwFlags = 0
+    pi = _PROCESS_INFORMATION()
+    cmd_buf = ctypes.create_unicode_buffer(f'"{AGY_BIN}"')
+    ok = _k32.CreateProcessW(None, cmd_buf, None, None, False,
+                             _CREATE_NO_WINDOW, None, None,
+                             ctypes.byref(si), ctypes.byref(pi))
+    if not ok:
+        ctypes.windll.user32.CloseDesktop(hdesk)
+        return None
+    return pi.hProcess, pi.hThread, hdesk, pi.dwProcessId
+
+
+def _query_quota_rpc(grpc_port: int, cert_pem: str, intercept: bool) -> dict | None:
     creds = grpc.ssl_channel_credentials(root_certificates=cert_pem.encode())
     opts = [("grpc.ssl_target_name_override", "localhost"),
             ("grpc.default_authority", "localhost")]
-    channel = _maybe_intercept(grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts))
+    chan = grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts)
+    if intercept:
+        chan = _maybe_intercept(chan)
     try:
-        stub = channel.unary_unary(
+        stub = chan.unary_unary(
             "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
             request_serializer=bytes, response_deserializer=bytes,
         )
@@ -878,9 +901,72 @@ def get_quota_summary() -> dict | None:
     except Exception:
         return None
     finally:
-        channel.close()
-
+        chan.close()
     return _parse_quota_proto(resp)
+
+
+def get_quota_summary() -> dict | None:
+    """Fetch Weekly/Five-Hour group quota from agy's gRPC language server.
+
+    Reuse an already-running, discoverable server (e.g. the Antigravity IDE) if
+    present. Otherwise cold-boot a full `agy` on a hidden desktop and find its
+    gRPC port by diffing all local LISTEN ports before/after the spawn. This is
+    the approach that actually works headless: the warm ConPTY agy never binds a
+    discoverable port, and pid-filtered port discovery fails when psutil returns
+    pid == None inside the MCP server. The hidden desktop keeps the boot flash-
+    free; the spawned tree is killed as soon as the quota is read.
+    """
+    if grpc is None or not os.path.isfile(AGY_BIN):
+        return None
+
+    # 1. Reuse a discoverable existing server (IDE language_server / running agy).
+    grpc_port, cert_pem = _find_existing_grpc_port()
+    if grpc_port is not None:
+        return _query_quota_rpc(grpc_port, cert_pem, intercept=True)
+
+    # 2. Cold-boot a full agy on a hidden desktop; port-diff to find its gRPC port.
+    before = _local_listen_ports()
+    spawned = _spawn_agy_hidden()
+    if spawned is None:
+        return None
+    hproc, hthread, hdesk, apid = spawned
+    try:
+        grpc_port = None
+        deadline = time.time() + 20.0
+        while time.time() < deadline:
+            time.sleep(0.5)
+            new = _local_listen_ports() - before
+            if len(new) >= 2:            # agy binds ≥2 ports; gRPC is the lower one
+                grpc_port = min(new)
+                break
+        if grpc_port is None:
+            return None
+
+        time.sleep(4.0)  # OAuth auth completes asynchronously inside agy
+        ssl_ctx = _ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = _ssl.CERT_NONE
+        try:
+            with _sock.create_connection(("127.0.0.1", grpc_port), timeout=5) as s:
+                with ssl_ctx.wrap_socket(s, server_hostname="localhost") as ts:
+                    cert_pem = _ssl.DER_cert_to_PEM_cert(ts.getpeercert(binary_form=True))
+        except Exception:
+            return None
+
+        return _query_quota_rpc(grpc_port, cert_pem, intercept=False)
+    finally:
+        # Kill the whole agy tree (incl. MCP-fleet children) so nothing lingers.
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(apid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=_CREATE_NO_WINDOW)
+        except Exception:
+            pass
+        for h in (hthread, hproc):
+            try: _k32.CloseHandle(h)
+            except Exception: pass
+        try: ctypes.windll.user32.CloseDesktop(hdesk)
+        except Exception: pass
 
 
 # ---------------------------------------------------------------------------
