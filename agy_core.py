@@ -386,12 +386,24 @@ def run_agy_subcommand(*args: str, timeout: int = 30) -> str:
 
 
 def _ensure_console_session() -> None:
-    """Allocate a hidden console so ConPTY works from a headless (no-console) process."""
-    if _k32.GetConsoleWindow() == 0:
-        _k32.AllocConsole()
-        hwnd = _k32.GetConsoleWindow()
-        if hwnd:
-            ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    """Guarantee this process owns a fresh, hidden console for ConPTY.
+
+    ConPTY needs a clean console session. A headless service (pythonw.exe)
+    launched from an *interactive* console — e.g. run.ps1's terminal window —
+    INHERITS that console; reusing an inherited console for CreatePseudoConsole
+    is unreliable and surfaces as "ConPTY failed to start agy". The old code
+    only allocated a console when there was none (GetConsoleWindow()==0), so it
+    silently used the bad inherited one in exactly that launch path.
+
+    Detach from whatever we inherited, then allocate our own and hide it.
+    run.ps1 redirects stdout/stderr to files, so FreeConsole does not disturb
+    logging. Safe to call repeatedly (each login attempt).
+    """
+    _k32.FreeConsole()   # detach inherited/previous console (no-op if none)
+    _k32.AllocConsole()  # allocate a fresh console owned by this process
+    hwnd = _k32.GetConsoleWindow()
+    if hwnd:
+        ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
 
 
 _ANSI_ESC = re.compile(rb'\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')

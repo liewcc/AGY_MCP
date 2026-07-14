@@ -136,10 +136,19 @@ def run_login(status=log) -> bool:
 
     # ── Phase 1: start agy, scrape the OAuth URL ──────────────────────────────
     status("Starting agy …")
+    if not os.path.isfile(AGY_BIN):
+        status(f"[red]agy.exe not found at {AGY_BIN}[/red]")
+        return False
+    ctypes.set_last_error(0)
     _ensure_console_session()
     res = _conpty_start(f'"{AGY_BIN}"', width=4096)   # wide => URL won't line-wrap
     if res is None:
-        status("[red]ConPTY failed to start agy.[/red]")
+        err = ctypes.get_last_error()
+        hwnd = _k32.GetConsoleWindow()
+        detail = f"ConPTY failed (GetLastError={err}, consoleWindow={hwnd})"
+        with open(DEBUG_PATH, "w", encoding="utf-8") as f:
+            f.write(detail)
+        status(f"[red]{detail}[/red]")
         return False
     hpc, pi, in_write, out_read = res
     chunks, reader = _read_pty(out_read)
