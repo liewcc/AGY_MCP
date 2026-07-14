@@ -40,9 +40,23 @@ function Test-Service {
 # Bare `python` / `py` resolve to the Microsoft Store App Execution Alias, which
 # runs under filesystem virtualization and CANNOT see %LOCALAPPDATA%\agy\bin\agy.exe.
 # Prefer the python.org Install Manager shim; fall back to bare python.
-$py = Join-Path $env:LOCALAPPDATA "Python\bin\python.exe"
-if (-not (Test-Path $py)) { $py = "python" }
-$pyw = if ($py -like "*python.exe") { $py -replace 'python\.exe$', 'pythonw.exe' } else { $py }
+# Resolve the REAL pythoncore interpreter, NOT the %LOCALAPPDATA%\Python\bin
+# shim. That shim is the Python Install Manager launcher; starting the service
+# through it activates the MSIX package identity, and the resulting process runs
+# under a virtualized filesystem view where %LOCALAPPDATA%\agy is INVISIBLE
+# (isfile=False, "agy.exe not found"). Launching the real pythoncore*\pythonw.exe
+# by full path skips MSIX activation, so the service sees the true filesystem.
+$pyw = $null
+$pycore = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Python") -Filter "pythoncore-*" -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending | Select-Object -First 1
+if ($pycore -and (Test-Path (Join-Path $pycore.FullName "pythonw.exe"))) {
+    $pyw = Join-Path $pycore.FullName "pythonw.exe"
+} else {
+    # Fallbacks: the bin shim, then bare python.
+    $shim = Join-Path $env:LOCALAPPDATA "Python\bin\pythonw.exe"
+    $pyw = if (Test-Path $shim) { $shim } else { "pythonw" }
+}
+Write-Host "Service interpreter: $pyw" -ForegroundColor DarkGray
 
 # Always start a FRESH service. Reusing whatever happens to be bound to the port
 # risks attaching to a stale/broken instance from a previous run (which showed up
