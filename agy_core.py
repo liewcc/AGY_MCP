@@ -93,6 +93,14 @@ _CREATE_NO_WINDOW = 0x08000000
 _PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
 _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
+_STARTF_USESTDHANDLES = 0x00000100
+_HANDLE_FLAG_INHERIT = 0x00000001
+
+
+class _SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("nLength", wintypes.DWORD),
+                ("lpSecurityDescriptor", ctypes.c_void_p),
+                ("bInheritHandle", wintypes.BOOL)]
 
 # ANSI/VT escape stripper (superset: covers both model-list and PTY-injection output)
 _ANSI = re.compile(
@@ -216,6 +224,61 @@ def _read_pty(out_read) -> tuple[list[bytes], threading.Thread]:
     t = threading.Thread(target=_reader, daemon=True)
     t.start()
     return chunks, t
+
+
+def _run_hidden_capture(cmdline: str, timeout: float = 30.0) -> str:
+    """Run a command on a fresh hidden desktop and capture its stdout+stderr.
+
+    A plain CREATE_NO_WINDOW subprocess of `agy models` still flashes a console,
+    because agy creates its child processes on the interactive desktop. Spawning
+    on an off-screen desktop keeps every child window off the real desktop, so
+    nothing flashes. Returns decoded output ('' on any failure).
+    """
+    sa = _SECURITY_ATTRIBUTES()
+    sa.nLength = ctypes.sizeof(sa)
+    sa.bInheritHandle = True
+    sa.lpSecurityDescriptor = None
+
+    r, w = wintypes.HANDLE(), wintypes.HANDLE()
+    if not _k32.CreatePipe(ctypes.byref(r), ctypes.byref(w), ctypes.byref(sa), 0):
+        return ""
+    _k32.SetHandleInformation(r, _HANDLE_FLAG_INHERIT, 0)  # child must not inherit read end
+
+    name = f"agy_cap_{os.getpid()}_{int(time.time()*1000) % 100000}"
+    hdesk = ctypes.windll.user32.CreateDesktopW(name, None, None, 0, 0x01FF, None)
+
+    si = _STARTUPINFOW()
+    si.cb = ctypes.sizeof(si)
+    si.lpDesktop = name if hdesk else None
+    si.dwFlags = _STARTF_USESTDHANDLES
+    si.hStdInput = None
+    si.hStdOutput = w
+    si.hStdError = w
+
+    pi = _PROCESS_INFORMATION()
+    cmd_buf = ctypes.create_unicode_buffer(cmdline)
+    ok = _k32.CreateProcessW(None, cmd_buf, None, None, True,  # bInheritHandles
+                             _CREATE_NO_WINDOW, None, None,
+                             ctypes.byref(si), ctypes.byref(pi))
+    _k32.CloseHandle(w)  # parent never writes; close so the reader sees EOF at child exit
+    if not ok:
+        _k32.CloseHandle(r)
+        if hdesk:
+            ctypes.windll.user32.CloseDesktop(hdesk)
+        return ""
+
+    chunks, t = _read_pty(r)
+    try:
+        if _k32.WaitForSingleObject(pi.hProcess, int(timeout * 1000)) == 0x00000102:
+            _k32.TerminateProcess(pi.hProcess, 1)  # WAIT_TIMEOUT
+    finally:
+        t.join(timeout=3.0)
+        _k32.CloseHandle(r)
+        _k32.CloseHandle(pi.hThread)
+        _k32.CloseHandle(pi.hProcess)
+        if hdesk:
+            ctypes.windll.user32.CloseDesktop(hdesk)
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 # ---------------------------------------------------------------------------
@@ -724,15 +787,16 @@ def list_models() -> list[str]:
     """Return agy's selectable models via the `agy models` subcommand.
 
     `agy models` prints the full list to stdout and exits — no IDE, no gRPC, no
-    interactive picker. Despite an earlier belief, it does NOT require a TTY, so
-    a plain piped subprocess captures it fine even inside a headless MCP server.
-    Falls back to the settings.json current model if the command fails.
+    interactive picker. Run it on a hidden desktop (via _run_hidden_capture) so
+    agy's transient child windows don't flash on the real desktop; a plain
+    CREATE_NO_WINDOW subprocess still flashes. Falls back to the settings.json
+    current model if the command fails.
     """
     current = _settings_model()
     if not os.path.isfile(AGY_BIN):
         return [current] if current else []
 
-    out = run_agy_subcommand("models", timeout=30)
+    out = _run_hidden_capture(f'"{AGY_BIN}" models', timeout=30)
     models: list[str] = []
     seen: set[str] = set()
     for line in _ANSI.sub("", out).split("\n"):
