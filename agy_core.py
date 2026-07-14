@@ -732,7 +732,7 @@ def list_models() -> list[str]:
         creds = grpc.ssl_channel_credentials(root_certificates=cert_pem.encode())
         opts = [("grpc.ssl_target_name_override", "localhost"),
                 ("grpc.default_authority", "localhost")]
-        channel = grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts)
+        channel = _maybe_intercept(grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts))
         try:
             stub = channel.unary_unary(
                 "/exa.language_server_pb.LanguageServerService/GetAvailableModels",
@@ -907,7 +907,7 @@ def get_quota_summary() -> dict | None:
     creds = grpc.ssl_channel_credentials(root_certificates=cert_pem.encode())
     opts = [("grpc.ssl_target_name_override", "localhost"),
             ("grpc.default_authority", "localhost")]
-    channel = grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts)
+    channel = _maybe_intercept(grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts))
     try:
         stub = channel.unary_unary(
             "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
@@ -1545,8 +1545,29 @@ def open_path(path: str) -> dict:
 
 
 def logout() -> dict:
-    """/logout — delete OAuth credentials and clear auth state."""
+    """/logout — delete OAuth credentials and clear auth state.
+
+    agy 1.1.x stores its token in the Windows Credential Manager entry
+    ``gemini:antigravity`` (shared with the Antigravity IDE), not in a file —
+    so deleting that entry is what actually logs the user out. The legacy file
+    paths below are kept for older builds and are harmless if absent.
+    """
     deleted = []; errors = []
+
+    # Primary (agy 1.1.x): Windows Credential Manager token.
+    try:
+        import win32cred
+        try:
+            win32cred.CredDelete("gemini:antigravity", win32cred.CRED_TYPE_GENERIC)
+            deleted.append("cred:gemini:antigravity")
+        except Exception as e:
+            # ERROR_NOT_FOUND (1168) just means no stored token — not an error.
+            if getattr(e, "winerror", None) != 1168:
+                errors.append(f"cred:gemini:antigravity: {e}")
+    except ImportError:
+        errors.append("win32cred unavailable (pywin32 not installed)")
+
+    # Legacy file-based tokens (older agy / gcloud ADC).
     token_paths = [
         os.path.join(_AGY_HOME, "auth.json"),
         os.path.join(_HOME, ".config", "gcloud", "application_default_credentials.json"),
@@ -1578,13 +1599,19 @@ _CMD_JSON_RE = re.compile(r'\{[^{}]*"CommandLine"[^{}]*\}')
 def _agy_pids() -> list[int]:
     import psutil
     pids = []
-    for p in psutil.process_iter(attrs=["pid", "name"]):
+    for p in psutil.process_iter(attrs=["pid", "name", "exe"]):
         try:
             name = p.info["name"]
             if name:
                 name_lower = name.lower()
                 if "agy" in name_lower or "antigravity" in name_lower:
                     pids.append(p.info["pid"])
+                elif "language_server" in name_lower:
+                    # The IDE's gRPC server runs as language_server.exe; only
+                    # accept it when it lives under an antigravity install dir.
+                    exe = (p.info.get("exe") or "").lower()
+                    if "antigravity" in exe:
+                        pids.append(p.info["pid"])
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
     return pids
@@ -1605,6 +1632,49 @@ def _listen_ports(pids: list[int]) -> list[int]:
     return sorted(ports)
 
 
+def _csrf_token() -> str | None:
+    """Return the --csrf_token of a running antigravity language server, if any.
+
+    The IDE's language_server.exe requires this header on every gRPC call;
+    the agy CLI's embedded server does not use one.
+    ponytail: if several language servers run at once we return the first
+    token found, which may not match the port we attach to; fix by mapping
+    pid->port->token if that ever happens in practice.
+    """
+    import psutil
+    for pid in _agy_pids():
+        try:
+            cmd = psutil.Process(pid).cmdline()
+        except Exception:
+            continue
+        for i, arg in enumerate(cmd):
+            if arg == "--csrf_token" and i + 1 < len(cmd):
+                return cmd[i + 1]
+            if arg.startswith("--csrf_token="):
+                return arg.split("=", 1)[1]
+    return None
+
+
+def _maybe_intercept(channel):
+    """Wrap a channel so every call carries the CSRF header, when one exists."""
+    token = _csrf_token()
+    if not token:
+        return channel
+
+    class _Csrf(grpc.UnaryUnaryClientInterceptor, grpc.UnaryStreamClientInterceptor):
+        def _inject(self, d):
+            md = list(d.metadata or []) + [("x-codeium-csrf-token", token)]
+            return d._replace(metadata=md)
+
+        def intercept_unary_unary(self, cont, d, req):
+            return cont(self._inject(d), req)
+
+        def intercept_unary_stream(self, cont, d, req):
+            return cont(self._inject(d), req)
+
+    return grpc.intercept_channel(channel, _Csrf())
+
+
 def _grpc_channel(port: int):
     ctx = _ssl.create_default_context()
     ctx.check_hostname = False; ctx.verify_mode = _ssl.CERT_NONE
@@ -1612,11 +1682,11 @@ def _grpc_channel(port: int):
         with ctx.wrap_socket(s, server_hostname="localhost") as ts:
             cert_pem = _ssl.DER_cert_to_PEM_cert(ts.getpeercert(binary_form=True))
     creds = grpc.ssl_channel_credentials(root_certificates=cert_pem.encode())
-    return grpc.secure_channel(
+    return _maybe_intercept(grpc.secure_channel(
         f"127.0.0.1:{port}", creds,
         options=[("grpc.ssl_target_name_override", "localhost"),
                  ("grpc.default_authority", "localhost")],
-    )
+    ))
 
 
 def _grpc_attach():

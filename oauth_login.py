@@ -16,8 +16,14 @@ Usage:  python oauth_login.py
 """
 import os
 import re
+import json
 import time
 import ctypes
+
+try:
+    import win32cred
+except ImportError:  # pywin32 missing → treat as "can't confirm login"
+    win32cred = None
 
 from agy_core import (
     _conpty_start, _read_pty, _conpty_kill, _ANSI,
@@ -29,6 +35,23 @@ DEBUG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 # Google OAuth auth codes look like "4/0Adeu5..." — anchor on that shape.
 _CODE_RE = re.compile(r"^4/[A-Za-z0-9_\-]{20,}$")
+
+# agy 1.1.x stores its OAuth token in the Windows Credential Manager (shared with
+# the Antigravity IDE), NOT in a file. This is the same entry the TUI reads for
+# the profile email. Presence of an access token == already logged in.
+_CRED_TARGET = "gemini:antigravity"
+
+
+def is_logged_in() -> bool:
+    """True if agy already has a stored Google OAuth token on this machine."""
+    if win32cred is None:
+        return False
+    try:
+        cred = win32cred.CredRead(_CRED_TARGET, win32cred.CRED_TYPE_GENERIC)
+        blob = json.loads(cred["CredentialBlob"].decode("utf-8"))
+        return bool(blob.get("token", {}).get("access_token"))
+    except Exception:
+        return False
 
 
 def log(msg: str) -> None:
@@ -102,6 +125,15 @@ def run_login(status=log) -> bool:
     """
     written = ctypes.c_ulong(0)
 
+    # ── Phase 0: skip if already logged in ────────────────────────────────────
+    # agy shares its Google login with the Antigravity IDE. When a token is
+    # already present, spawning agy just drops into the chat TUI (which emits
+    # nothing over our headless ConPTY), so the URL-scrape below would
+    # false-negative. Detect the stored token and short-circuit with success.
+    if is_logged_in():
+        status("[green]Already logged in.[/green]")
+        return True
+
     # ── Phase 1: start agy, scrape the OAuth URL ──────────────────────────────
     status("Starting agy …")
     _ensure_console_session()
@@ -162,6 +194,12 @@ def run_login(status=log) -> bool:
 
 
 def main() -> int:
+    # `--check`: print login state and exit (no browser, no agy spawn). Doubles
+    # as the runnable self-check for is_logged_in().
+    import sys
+    if "--check" in sys.argv:
+        print(f"logged_in={is_logged_in()}", flush=True)
+        return 0
     ok = run_login(log)
     print("", flush=True)
     input("Press Enter to close this window ...")

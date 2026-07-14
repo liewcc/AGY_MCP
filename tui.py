@@ -210,7 +210,7 @@ class ModelsPanel(Static):
                 ol.add_option(Option("Loading models...", disabled=True))
                 return
             if not self.models:
-                ol.add_option(Option("(no models loaded)", disabled=True))
+                ol.add_option(Option("(no agy/Antigravity running — retrying every 15s)", disabled=True))
                 return
             for model in self.models:
                 marker = "●" if model == self.selected_model else " "
@@ -1583,6 +1583,24 @@ class AGYMCPApp(App):
         self._load_models_async()
         threading.Thread(target=self._update_profile, daemon=True).start()
         threading.Thread(target=self._check_version, daemon=True).start()
+        self._grpc_up = False
+        self.set_interval(15.0, self._grpc_watchdog)
+
+    def _grpc_watchdog(self) -> None:
+        """Reload panels when an agy/Antigravity gRPC server comes online.
+
+        The TUI is reuse-only (never spawns agy), so when it starts before the
+        IDE/agy every panel loads empty once and would stay empty forever.
+        Poll for a server and refresh on the offline->online transition.
+        """
+        def work():
+            from agy_core import _find_existing_grpc_port
+            up = _find_existing_grpc_port()[0] is not None
+            was_up, self._grpc_up = self._grpc_up, up
+            if up and not was_up:
+                # _apply_models also refreshes quota + profile stats
+                self.call_from_thread(self._load_models_async)
+        threading.Thread(target=work, daemon=True).start()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         """Handle sidebar navigation — always reload on entry."""
