@@ -24,3 +24,9 @@ data/
 .vscode/
 .idea/
 service.log
+
+# Ink TUI build output, deps, and portable Node runtime (setup.bat / run.ps1 fetch these)
+tui/node_modules/
+tui/dist/
+tui/.tui.lock
+.node_venv/
