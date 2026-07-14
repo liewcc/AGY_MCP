@@ -717,103 +717,80 @@ def _find_existing_grpc_port() -> tuple[int, str] | tuple[None, None]:
 _MODEL_NAME_RE = re.compile(r'((?:Gemini|Claude|GPT)[A-Za-z0-9 .\-]*\([A-Za-z]+\))')
 
 
-def list_models() -> list[str]:
-    """Return available model display labels via agy gRPC GetAvailableModels.
+_PICKER_MODEL_RE = re.compile(r'^(?:Gemini|Claude|GPT).+\([A-Za-z][A-Za-z0-9 ]*\)$')
 
-    Reuse-only: attaches to an already-running agy language server, calls
-    GetAvailableModels and extracts display names from the protobuf response.
-    Falls back to the settings.json current model when no agy is running (we
-    never cold-spawn agy — that boots its MCP fleet and flashes a window).
+
+def _models_from_model_picker() -> list[str]:
+    """Parse agy's own `/model` picker for the list of selectable models.
+
+    This is agy's source of truth and needs only the CLI — no IDE, no gRPC.
+    Spawns agy in a ConPTY, types ``/model``, presses Enter to open the picker,
+    captures the "Switch Model" overlay, then kills the process. Returns [] on
+    any failure so the caller can fall back to the settings.json model.
     """
-    # No-op debug sink: keeps the inline _dbg.write/flush/close calls harmless
-    # without writing a _models_debug.txt file. ponytail: shim instead of
-    # surgically removing ~15 scattered debug lines.
-    _dbg = type("_NullDbg", (), {"write": lambda *a: None,
-                                 "flush": lambda *a: None,
-                                 "close": lambda *a: None})()
-
-    current = _settings_model()
-    fallback = [current] if current else []
-    _dbg.write(f"current={current}\ngrpc={grpc}\nagy_exists={os.path.isfile(AGY_BIN)}\n")
-
-    if grpc is None or not os.path.isfile(AGY_BIN):
-        _dbg.write("EARLY RETURN: grpc None or no binary\n"); _dbg.close()
-        return fallback
-
-    # Prefer an already-running agy. If none found and warm mode is on, boot one
-    # via ConPTY + hidden desktop (no flash) so gRPC queries work.
-    grpc_port, cert_pem = _find_existing_grpc_port()
-    if grpc_port is None and _AGY_WARM and current:
-        try:
-            _get_warm(current)
-            # _boot() waits for the prompt glyph; gRPC port may need a moment
-            # more — poll briefly (3s max) rather than one immediate retry.
-            for _ in range(6):
-                grpc_port, cert_pem = _find_existing_grpc_port()
-                if grpc_port is not None:
-                    break
-                time.sleep(0.5)
-        except Exception:
-            pass
-    if grpc_port is None:
-        _dbg.write("FALLBACK: no running agy gRPC server\n"); _dbg.close()
-        return fallback
-
+    if not os.path.isfile(AGY_BIN):
+        return []
+    _ensure_console_session()
+    res = _conpty_start(f'"{AGY_BIN}"')
+    if res is None:
+        return []
+    hpc, pi, in_write, out_read = res
+    chunks, t = _read_pty(out_read)
+    pid = pi.dwProcessId
+    written = wintypes.DWORD(0)
     try:
-        creds = grpc.ssl_channel_credentials(root_certificates=cert_pem.encode())
-        opts = [("grpc.ssl_target_name_override", "localhost"),
-                ("grpc.default_authority", "localhost")]
-        channel = _maybe_intercept(grpc.secure_channel(f"127.0.0.1:{grpc_port}", creds, options=opts))
-        try:
-            stub = channel.unary_unary(
-                "/exa.language_server_pb.LanguageServerService/GetAvailableModels",
-                request_serializer=bytes, response_deserializer=bytes,
-            )
-            resp: bytes = stub(b"", timeout=10)
-            _dbg.write(f"grpc ok, resp_len={len(resp)}\n"); _dbg.flush()
-        except Exception as e:
-            _dbg.write(f"grpc FAILED: {e}\n"); _dbg.close()
-            return fallback
-        finally:
-            channel.close()
+        time.sleep(5.0)                       # wait for prompt + (re)sign-in
+        for ch in b"/model":                  # type slowly so autocomplete keeps up
+            _k32.WriteFile(in_write, bytes([ch]), 1, ctypes.byref(written), None)
+            time.sleep(0.03)
+        time.sleep(1.0)
+        _k32.WriteFile(in_write, b"\r", 1, ctypes.byref(written), None)  # open picker
+        time.sleep(4.0)                       # let the full list render
+    finally:
+        _conpty_kill(pid, hpc, pi, in_write, out_read)
+        t.join(timeout=3.0)
 
-        # Use _strings() to properly parse protobuf rather than regex on raw bytes.
-        # Require a trailing (Tier) suffix to match only selectable model entries;
-        # this filters out internal base-model names like "Gemini 3 Flash" that
-        # appear in other protobuf fields alongside the real display names.
-        _MODEL_RE = re.compile(r'^(?:Gemini|Claude|GPT).+\([A-Za-z][A-Za-z0-9 ]*\)\s*$')
-        seen: set[str] = set()
-        models: list[str] = []
-        all_strings = _strings(resp)
-        _dbg.write(f"strings extracted: {len(all_strings)}\n")
-        for _fn, s in all_strings:
-            s = s.strip()
-            if s and _MODEL_RE.match(s) and len(s) <= 80 and s not in seen:
-                seen.add(s)
-                models.append(s)
-                _dbg.write(f"  model: {s!r}\n")
-        _dbg.write(f"total models found: {len(models)}\n"); _dbg.close()
+    raw = b"".join(chunks).decode("utf-8", "replace")
+    clean = _ANSI.sub("", raw)
+    clean = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', clean)
 
-        _TIER = {"High": 0, "Medium": 1, "Low": 2, "Thinking": 3}
-        _VENDOR = {"Gemini": 0, "Claude": 1, "GPT": 2}
+    # Model rows sit between a "Switch Model" header and the "Keyboard:" footer.
+    # The overlay repaints several times, so scan every render and dedupe.
+    models: list[str] = []
+    seen: set[str] = set()
+    in_section = False
+    for ln in clean.splitlines():
+        s = ln.strip()
+        if "Switch Model" in s:                # header (may be glued to other text)
+            in_section = True
+            continue
+        if s.startswith("Keyboard:") or s.startswith("? for shortcuts"):
+            in_section = False
+            continue
+        if not in_section:
+            continue
+        s = re.sub(r'^[>\s]+', '', s)                     # drop selection marker
+        s = re.sub(r'\s*\(current\)\s*$', '', s).strip()  # drop (current) tag
+        if _PICKER_MODEL_RE.match(s) and s not in seen:
+            seen.add(s)
+            models.append(s)
+    return models
 
-        def _sort_key(name: str):
-            vendor = next((v for k, v in _VENDOR.items() if name.startswith(k)), 9)
-            ver = re.search(r'(\d+\.?\d*)', name)
-            tier = re.search(r'\(([^)]+)\)\s*$', name)
-            base = re.sub(r'\s*\([^)]+\)\s*$', '', name)
-            return (vendor, -(float(ver.group(1)) if ver else 0), base,
-                    _TIER.get(tier.group(1) if tier else "", 99))
 
-        models.sort(key=_sort_key)
+def list_models() -> list[str]:
+    """Return agy's selectable models by parsing its own `/model` picker.
 
-        if current and current not in seen:
-            models.insert(0, current)
-
-        return models if models else fallback
-    except Exception as e:
-        _dbg.write(f"reuse path FAILED: {e}\n"); _dbg.close()
-        return fallback
+    Source of truth is the interactive ``/model`` overlay — no IDE and no gRPC
+    (the gRPC GetAvailableModels path only ever returned the current model).
+    Falls back to the settings.json current model if the picker can't be read.
+    """
+    current = _settings_model()
+    models = _models_from_model_picker()
+    if not models:
+        return [current] if current else []
+    if current and current not in models:
+        models.insert(0, current)
+    return models
 
 
 def _parse_quota_proto(data: bytes) -> dict | None:
@@ -1890,9 +1867,10 @@ def toggle_fast_mode() -> dict:
 
 
 def _debug_model_raw() -> str:
-    """Return raw cleaned ConPTY output from /model injection for debugging."""
+    """Return raw cleaned ConPTY output from the /model picker for debugging."""
     if not os.path.isfile(AGY_BIN):
         return f"agy not found: {AGY_BIN}"
+    _ensure_console_session()
     res = _conpty_start(f'"{AGY_BIN}"')
     if not res:
         return "ConPTY creation failed"
@@ -1901,11 +1879,13 @@ def _debug_model_raw() -> str:
     pid = pi.dwProcessId
     written = ctypes.c_ulong(0)
     try:
+        time.sleep(5.0)
+        for ch in b"/model":                  # type slowly so autocomplete keeps up
+            _k32.WriteFile(in_write, bytes([ch]), 1, ctypes.byref(written), None)
+            time.sleep(0.03)
+        time.sleep(1.0)
+        _k32.WriteFile(in_write, b"\r", 1, ctypes.byref(written), None)  # open picker
         time.sleep(4.0)
-        _k32.WriteFile(in_write, b"/model\r\n", 8, ctypes.byref(written), None)
-        time.sleep(3.0)
-        _k32.WriteFile(in_write, b"\x1b", 1, ctypes.byref(written), None)
-        time.sleep(0.5)
     finally:
         _conpty_kill(pid, hpc, pi, in_write, out_read)
         t.join(timeout=3.0)
