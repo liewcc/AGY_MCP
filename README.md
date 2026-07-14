@@ -56,41 +56,22 @@ Do it through the TUI:
 
 | Step | Action | What you should see |
 |:--:|:--|:--|
-| 1 | Double-click the **AGY MCP** desktop shortcut (or run `run.bat`) | TUI opens with `Home / Chats / Profile Stats` nav rail |
-| 2 | On the **Home** page, find the **Credential** card and click **Log In** | Status line shows "Starting …", then "Waiting for browser …" |
+| 1 | Double-click the **AGY MCP** desktop shortcut (or run `run.bat`) | TUI opens with `CREDENTIAL` and `CLEAN EXIT` tabs |
+| 2 | Under the **CREDENTIAL** tab, select **Log In** and press **Enter** | Status line shows "Starting login…", then "Waiting for the browser…" |
 | 3 | Your default browser opens to Google's account chooser | Pick the Google account you want `agy` to use |
 | 4 | Approve the OAuth consent screen | Lands on a success page with a **Copy** button |
 | 5 | Click **Copy** to copy the auth code to your clipboard | TUI detects the `4/...` code automatically — no manual paste |
 | 6 | (Optional) close the browser tab | Login completes in the background |
-| 7 | Back in the TUI, the **Profile** card shows your email | OAuth done — proceed to step 1.4 |
+| 7 | Back in the TUI, the right panel shows your account email | OAuth done — proceed to step 1.4 |
 
 > The TUI runs the clipboard-bridge login in a background thread ([oauth_login.py](file:///D:/AI/AGY_MCP/oauth_login.py)). It opens the OAuth URL, empties your clipboard, then polls for the `4/...` auth code; once detected, it injects the code back into `agy` and the login finishes.
 
 #### 1.3.1 Switching Between Multiple Accounts
 
-Many users have more than one Google / Antigravity account (e.g. **personal** and **work**), each with its own weekly quota. `agy-mcp` lets you swap accounts at will and remembers the last-seen quota of every account you've signed into.
+If you need to switch to another Google / Antigravity account:
 
-To switch:
-
-1. On the **Home** page → **Credential** card, click **Log Out** — the current account signs out.
-2. Click **Log In** again and complete the OAuth flow (§ 1.3) with the other account.
-3. Open the **Profile Stats** page. The new account appears at the top (marked with `*`); previously seen accounts are listed below.
-
-**Profile Stats is your "account fuel-gauge dashboard"** — one row per account, showing each group's Weekly and 5-hour quota with countdown timers:
-
-```
-┌────────────────────┬───────────────────────────┬───────────────────────────┐
-│                    │       Gemini Group        │    Claude & GPT Group     │
-│      Profile       │  Weekly    │  5Hr Limit   │  Weekly    │  5Hr Limit   │
-├────────────────────┼────────────┼──────────────┼────────────┼──────────────┤
-│ *personal          │ 59.1% (6d) │     —        │ 100.0%     │     —        │
-│  work              │ 12.0% (3d) │     —        │ 60.0%      │     —        │
-└────────────────────┴────────────┴──────────────┴────────────┴──────────────┘
-```
-
-> **Snapshot vs. live:** only the **currently signed-in** account auto-refreshes (default every 30 min, adjustable in the header). Other rows show the snapshot from the last time that account was signed in — re-login to refresh. The cache is persisted to [`data/profile_stats.json`](file:///D:/AI/AGY_MCP/data/profile_stats.json), so it survives TUI restarts.
-
-Typical use: glance at the table → spot which account still has Gemini headroom for bulk Flash work, which still has Claude/GPT headroom for Opus thinking work, and route tasks accordingly.
+1. Under the **CREDENTIAL** tab → select **Log Out** and press **Enter** — the current account signs out.
+2. Select **Log In** and press **Enter** again, completing the OAuth flow (§ 1.3) with the other account.
 
 ### 1.4 Restart Host Apps
 
@@ -166,18 +147,22 @@ Save the file, then **fully restart the host app** (§ 1.4). To re-enable, just 
 
 ## 2. TUI Control Panel
 
-Run `run.bat` (or double-click the desktop shortcut) to launch `tui.py`, a terminal-based control panel.
+Run `run.bat` (or double-click the desktop shortcut) to launch the Ink-based terminal control panel.
 
-**Profile bar** — a single row at the top of every page shows the signed-in account email, the active model name, and a **⚙** button that opens a model selection popup.
+The TUI is keyboard-driven:
+- Use `←` / `→` arrow keys to switch between tabs (`CREDENTIAL` and `CLEAN EXIT`).
+- Press `Enter` or `↓` to open/activate the selected tab's actions.
+- Press `Esc` or `Tab` to return from the actions menu back to the tab bar.
+- Press `q` or `Ctrl+C` to quit the TUI.
 
-Sections:
+Tabs:
 
-* **Home** — top-level dashboard.
-  * **Credential** card: shows the signed-in account; **Log In** / **Log Out** buttons drive the OAuth clipboard bridge (§ 1.3).
-  * **Models** card: lists live models and lets you switch the active one.
-  * **Quota** card: live group rate-limit progress bars for the **currently** signed-in account.
-* **Chats** — list / open / delete past `agy` conversations.
-* **Profile Stats** — multi-account quota table (§ 1.3.1). The sidebar auto-collapses when this page is open to give the table full width; a **» Expand sidebar / « Collapse sidebar** button appears to toggle it. Snapshot per account is persisted to `data/profile_stats.json`.
+* **CREDENTIAL** — Select and execute actions:
+  * **Log In** — Runs the clipboard-bridge OAuth login flow (§ 1.3).
+  * **Log Out** — Deletes the saved credential, logging you out (§ 1.3.1).
+  * **Console** — Opens the `agy.exe` executable in its own console window for interactive CLI usage.
+  The right panel displays the service status, agy/IDE attachment status, agy version, current default model, and the signed-in account email.
+* **CLEAN EXIT** — A safety screen that prompts to kill all running `agy.exe`, `Antigravity.exe`, and `agy_service.py` processes to ensure no ghost processes are left behind on exit.
 
 ---
 
