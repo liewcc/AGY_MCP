@@ -1,12 +1,8 @@
 @echo off
+REM Launches the Ink control panel (see run.ps1). Replaces the old Textual
+REM tui.py launcher, which is retired. run.ps1 starts agy_service.py via the
+REM REAL pythoncore interpreter (not the %LOCALAPPDATA%\Python\bin shim, which
+REM activates MSIX filesystem virtualization and hides agy.exe).
 title AGY MCP - Control Panel
 cd /d "%~dp0"
-
-REM Bare `python` / `py` resolve to the Microsoft Store App Execution Alias,
-REM which runs under filesystem virtualization and CANNOT see
-REM %LOCALAPPDATA%\agy\bin\agy.exe -- so the TUI shows version/model as
-REM "(unknown)" / "(none)". Prefer the python.org Install Manager shim, which is
-REM not virtualized; fall back to bare python on machines without it.
-set "PY=%LOCALAPPDATA%\Python\bin\python.exe"
-if not exist "%PY%" set "PY=python"
-"%PY%" tui.py
+powershell -ExecutionPolicy Bypass -File "%~dp0run.ps1"
