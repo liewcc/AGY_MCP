@@ -34,8 +34,8 @@ function padEndDisplay(str, targetWidth) {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const TABS = ['credential', 'exit'];
-const TAB_LABELS = { credential: ' CREDENTIAL ', exit: ' CLEAN EXIT ' };
+const TABS = ['credential', 'models', 'exit'];
+const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', exit: ' CLEAN EXIT ' };
 const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
 const MODAL_WIDTH = 58;
 
@@ -83,7 +83,7 @@ function App() {
   const rightPanelWidth = Math.max(30, termCols - leftPanelWidth);
 
   // ── State ──
-  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'exit_confirm' | 'exiting'
+  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'exit_confirm' | 'exiting'
   const [activeTab, setActiveTab] = useState('credential');
   const [statusBar, setStatusBar] = useState('Ready.');
 
@@ -99,6 +99,10 @@ function App() {
 
   const [exitConfirmSelected, setExitConfirmSelected] = useState(0);
 
+  const [modelsList, setModelsList] = useState([]);
+  const [modelsSelected, setModelsSelected] = useState(0);
+  const [modelsDefault, setModelsDefault] = useState('');
+
   // ── Refs kept in sync with state (read inside the useInput closure) ──
   const modeRef = useRef(mode); useEffect(() => { modeRef.current = mode; }, [mode]);
   const activeTabRef = useRef(activeTab); useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
@@ -106,6 +110,8 @@ function App() {
   const exitConfirmSelectedRef = useRef(exitConfirmSelected); useEffect(() => { exitConfirmSelectedRef.current = exitConfirmSelected; }, [exitConfirmSelected]);
   const loginBusyRef = useRef(loginBusy); useEffect(() => { loginBusyRef.current = loginBusy; }, [loginBusy]);
   const loginPollRef = useRef(null);
+  const modelsListRef = useRef(modelsList); useEffect(() => { modelsListRef.current = modelsList; }, [modelsList]);
+  const modelsSelectedRef = useRef(modelsSelected); useEffect(() => { modelsSelectedRef.current = modelsSelected; }, [modelsSelected]);
 
   // ── Data loading ──
   const reloadCredential = useCallback(async () => {
@@ -202,6 +208,36 @@ function App() {
     }
   }, [pollLoginStatus, reloadCredential]);
 
+  // ── Models tab ──
+  const loadModels = useCallback(async () => {
+    try {
+      const r = await agy.models();
+      const list = r.models ?? [];
+      setModelsList(list);
+      const sel = r.selected ?? '';
+      setModelsDefault(sel);
+      const idx = list.indexOf(sel);
+      setModelsSelected(idx >= 0 ? idx : 0);
+    } catch (e) {
+      setStatusBar(`Failed to load models: ${e.message}`);
+    }
+  }, []);
+
+  const doSetModel = useCallback(async () => {
+    const list = modelsListRef.current;
+    const idx = modelsSelectedRef.current;
+    if (!list.length) return;
+    const name = list[idx];
+    try {
+      await agy.setModel(name);
+      setModelsDefault(name);
+      reloadCredential();
+      setStatusBar(`Default model set: ${name}`);
+    } catch (e) {
+      setStatusBar(`Failed to set model: ${e.message}`);
+    }
+  }, [reloadCredential]);
+
   // ── Clean exit ──
   const doCleanExit = useCallback(async () => {
     setMode('exiting');
@@ -247,6 +283,18 @@ function App() {
       return;
     }
 
+    // Inside the Models selection list
+    if (m === 'models_select') {
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      const len = modelsListRef.current.length;
+      if (len > 0) {
+        if (key.upArrow) setModelsSelected(s => (s - 1 + len) % len);
+        if (key.downArrow) setModelsSelected(s => (s + 1) % len);
+      }
+      if (key.return) doSetModel();
+      return;
+    }
+
     // Top menu bar
     if (m === 'menu') {
       if (key.leftArrow || key.rightArrow) {
@@ -258,6 +306,7 @@ function App() {
       if (key.return || key.downArrow) {
         const tab = activeTabRef.current;
         if (tab === 'credential') setMode('cred_actions');
+        else if (tab === 'models') { loadModels(); setMode('models_select'); }
         else if (tab === 'exit') { setExitConfirmSelected(0); setMode('exit_confirm'); }
       }
       return;
@@ -287,9 +336,13 @@ function App() {
     <Box key={key}>{bar}<Box width={LW}>{l}</Box>{bar}<Box width={RW}>{r}</Box>{bar}</Box>
   );
 
+  const defaultModel = (cred?.model ?? modelsDefault) || '…';
   const headerNode = (
-    <Text> Service: <Text color={serviceStatus === 'online' ? 'green' : 'red'} bold>{serviceStatus}</Text>
-      {'    '}agy/IDE: <Text color={agyStatus === 'attached' ? 'green' : 'yellow'} bold>{agyStatus}</Text></Text>
+    <Box width={inner} justifyContent="space-between">
+      <Text> Service: <Text color={serviceStatus === 'online' ? 'green' : 'red'} bold>{serviceStatus}</Text>
+        {'    '}agy/IDE: <Text color={agyStatus === 'attached' ? 'green' : 'yellow'} bold>{agyStatus}</Text></Text>
+      <Text dimColor>Default: <Text color="white">{defaultModel}</Text> </Text>
+    </Box>
   );
 
   const tabNode = (tab, label) => {
@@ -300,7 +353,7 @@ function App() {
     return <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>{label}</Text>;
   };
   const menuNode = (
-    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('exit', ' CLEAN EXIT ')}   <Text dimColor>{mode === 'menu' ? '(← → switch · Enter/↓ open · q quit)' : '(Esc back · q quit)'}</Text></Text>
+    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('models', ' MODELS ')}  {tabNode('exit', ' CLEAN EXIT ')}   <Text dimColor>{mode === 'menu' ? '(← → switch · Enter/↓ open · q quit)' : '(Esc back · q quit)'}</Text></Text>
   );
 
   const statusNode = <Text> <Text dimColor>▶</Text> {statusBar}</Text>;
@@ -351,6 +404,31 @@ function App() {
     rows.push(<Text key="s2" dimColor>{sepDown}</Text>);
     for (let i = 0; i < n; i++) rows.push(splitRow(left[i] ?? blank, right[i] ?? blank, 'c' + i));
     rows.push(<Text key="s3" dimColor>{sepUp}</Text>);
+  } else if (activeTab === 'models' && mode !== 'exit_confirm' && mode !== 'exiting') {
+    // Full-width body: models list.
+    const body = [];
+    if (modelsList.length === 0) {
+      body.push(<Text dimColor> No models loaded. Press Enter/↓ on the MODELS tab to fetch.</Text>);
+    } else {
+      for (let i = 0; i < modelsList.length; i++) {
+        const name = modelsList[i];
+        const isCursor = mode === 'models_select' && modelsSelected === i;
+        const isDefault = name === modelsDefault;
+        const prefix = isDefault ? '● ' : '  ';
+        const label = prefix + name;
+        if (isCursor) {
+          body.push(<Text backgroundColor="cyan" color="black">{padEndDisplay(' ' + label, inner)}</Text>);
+        } else {
+          body.push(<Text> {isDefault ? <Text color="cyan">{label}</Text> : label}</Text>);
+        }
+      }
+      body.push(blank);
+      body.push(<Text dimColor> ↑↓ select · Enter set default · Esc back</Text>);
+    }
+    const n = Math.max(body.length, termRows - 9);
+    rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
+    for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'ml' + i));
+    rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
   } else {
     // Full-width body: Clean Exit hint / confirm / exiting.
     let body;
