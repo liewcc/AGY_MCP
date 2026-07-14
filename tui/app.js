@@ -39,133 +39,8 @@ const TAB_LABELS = { credential: ' CREDENTIAL ', exit: ' CLEAN EXIT ' };
 const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
 const MODAL_WIDTH = 58;
 
-// ── Header ────────────────────────────────────────────────────────────────────
-
-const Header = React.memo(function Header({ serviceStatus, agyStatus }) {
-  const svcColor = serviceStatus === 'online' ? 'green' : 'red';
-  const agyColor = agyStatus === 'attached' ? 'green' : 'yellow';
-  return (
-    <Box borderStyle="single" paddingX={1}>
-      <Text>Service: <Text color={svcColor} bold>{serviceStatus}</Text></Text>
-      <Text>  │  agy/IDE: <Text color={agyColor} bold>{agyStatus}</Text></Text>
-    </Box>
-  );
-});
-
-// ── Menu bar (top tabs) ───────────────────────────────────────────────────────
-
-const MenuBar = React.memo(function MenuBar({ activeTab, mode }) {
-  const isMenu = mode === 'menu';
-  return (
-    <Box flexDirection="row" paddingX={1}>
-      {TABS.map((tab, i) => {
-        const isActive = activeTab === tab;
-        const color = isActive ? (isMenu ? 'black' : (tab === 'exit' ? 'red' : 'cyan')) : 'gray';
-        const bg = isMenu && isActive ? (tab === 'exit' ? 'red' : 'cyan') : undefined;
-        return (
-          <React.Fragment key={tab}>
-            <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>
-              {TAB_LABELS[tab]}
-            </Text>
-            <Text>  </Text>
-          </React.Fragment>
-        );
-      })}
-      {isMenu && <Text dimColor>(← → switch · Enter/↓ open · q quit)</Text>}
-      {!isMenu && <Text dimColor>(Esc back · q quit)</Text>}
-    </Box>
-  );
-});
-
-// ── Credential: left panel (vertical action menu) ─────────────────────────────
-
-const CredentialActions = React.memo(function CredentialActions({ selected, mode, height, width }) {
-  const active = mode === 'cred_actions';
-  return (
-    <Box flexDirection="column" width={width} height={height} borderStyle="single"
-         borderColor={active ? 'cyan' : undefined} paddingX={1} flexShrink={0}>
-      {CRED_ACTIONS.map((action, i) => (
-        <Box key={action}>
-          <Text
-            color={i === selected ? (active ? 'black' : 'cyan') : undefined}
-            backgroundColor={active && i === selected ? 'cyan' : undefined}
-          >
-            {` ${action} `}
-          </Text>
-        </Box>
-      ))}
-      <Box marginTop={1}>
-        <Text dimColor>↑↓ select · Enter run</Text>
-      </Box>
-    </Box>
-  );
-});
-
-// ── Credential: right panel (explanation + account status) ────────────────────
-
-const CredentialStatus = React.memo(function CredentialStatus({ selected, height, width, cred, loggedIn, busy, busyMsg }) {
-  const action = CRED_ACTIONS[selected];
-  let explain = [];
-  if (action === 'Log In') {
-    explain = loggedIn
-      ? ['Already logged in.', '', 'Press Enter to run the login flow again anyway.']
-      : ['Press Enter to open a browser for Google OAuth.', 'Pick your account, click Allow, then click Copy',
-         'on the code page — agy picks it up automatically.'];
-  } else if (action === 'Log Out') {
-    explain = ['Press Enter to delete the stored OAuth credential', '(Credential Manager: gemini:antigravity).',
-               'You will need to log in again afterward.'];
-  } else if (action === 'Console') {
-    explain = ['Press Enter to open agy.exe in its own', 'interactive console window.'];
-  }
-
-  return (
-    <Box flexDirection="column" width={width} height={height} borderStyle="single" paddingX={1}>
-      <Text bold color="cyan">Account Status</Text>
-      <Box marginTop={1} flexDirection="column">
-        <Text>  Version:  {cred?.version ?? '…'}</Text>
-        <Text>  Model:    {cred?.model ?? '…'}</Text>
-        <Text>  Account:  {loggedIn
-          ? <Text color="green">{cred?.email ?? 'logged in'}</Text>
-          : <Text color="yellow">not logged in</Text>}</Text>
-      </Box>
-      <Box marginTop={1} flexDirection="column">
-        <Text bold>{action}</Text>
-        {explain.map((line, i) => <Text key={i} dimColor>{line}</Text>)}
-      </Box>
-      {busy && (
-        <Box marginTop={1}>
-          <Text color="yellow">▶ {busyMsg}</Text>
-        </Box>
-      )}
-    </Box>
-  );
-});
-
-// ── Confirm modal (Clean Exit) ────────────────────────────────────────────────
-
-const ConfirmModal = React.memo(function ConfirmModal({ lines, selected }) {
-  return (
-    <Box flexDirection="column" width={MODAL_WIDTH + 4} borderStyle="single" borderColor="red" paddingX={1}>
-      {lines.map((line, i) => <Text key={i}>{padEndDisplay(line, MODAL_WIDTH)}</Text>)}
-      <Box marginTop={1}>
-        <Text backgroundColor={selected === 0 ? 'cyan' : undefined} color={selected === 0 ? 'black' : undefined}> Cancel </Text>
-        <Text>   </Text>
-        <Text backgroundColor={selected === 1 ? 'red' : undefined} color={selected === 1 ? 'black' : undefined}> Kill everything </Text>
-      </Box>
-    </Box>
-  );
-});
-
-// ── Status bar ────────────────────────────────────────────────────────────────
-
-const StatusBar = React.memo(function StatusBar({ message }) {
-  return (
-    <Box borderStyle="single" paddingX={1}>
-      <Text dimColor>▶ </Text>
-      <Text wrap="truncate">{message}</Text>
-    </Box>
-  );
-});
+// The App renders one connected box-drawing frame directly (see the render
+// section); there are no separate bordered sub-panels to stitch together.
 
 // ── Process cleanup (Clean Exit) ──────────────────────────────────────────────
 
@@ -389,49 +264,124 @@ function App() {
     }
   }, { isActive: isRawModeSupported });
 
-  // ── Render ──
+  // ── Render: ONE connected frame ─────────────────────────────────────────────
+  // Draw the whole panel as a single box-drawing grid with proper junctions
+  // (┬ ┴ ├ ┤) instead of stacking independent bordered boxes, which leaves
+  // seams and doubled dividers. Fixed-width Boxes keep the vertical bars aligned.
+  const inner = Math.max(40, termCols - 2);   // chars between the two outer bars
+  const LW = 20;                              // left column content width
+  const RW = Math.max(16, inner - LW - 1);    // right column content width
+
+  const R = '─'.repeat(inner);
+  const topLine  = '┌' + R + '┐';
+  const sepLine  = '├' + R + '┤';
+  const sepDown  = '├' + '─'.repeat(LW) + '┬' + '─'.repeat(RW) + '┤';
+  const sepUp    = '├' + '─'.repeat(LW) + '┴' + '─'.repeat(RW) + '┤';
+  const botLine  = '└' + R + '┘';
+  const bar = <Text dimColor>│</Text>;
+
+  const fullRow = (node, key) => (
+    <Box key={key}>{bar}<Box width={inner}>{node}</Box>{bar}</Box>
+  );
+  const splitRow = (l, r, key) => (
+    <Box key={key}>{bar}<Box width={LW}>{l}</Box>{bar}<Box width={RW}>{r}</Box>{bar}</Box>
+  );
+
+  const headerNode = (
+    <Text> Service: <Text color={serviceStatus === 'online' ? 'green' : 'red'} bold>{serviceStatus}</Text>
+      {'    '}agy/IDE: <Text color={agyStatus === 'attached' ? 'green' : 'yellow'} bold>{agyStatus}</Text></Text>
+  );
+
+  const tabNode = (tab, label) => {
+    const isActive = activeTab === tab;
+    const isMenu = mode === 'menu';
+    const color = isActive ? (isMenu ? 'black' : (tab === 'exit' ? 'red' : 'cyan')) : 'gray';
+    const bg = isMenu && isActive ? (tab === 'exit' ? 'red' : 'cyan') : undefined;
+    return <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>{label}</Text>;
+  };
+  const menuNode = (
+    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('exit', ' CLEAN EXIT ')}   <Text dimColor>{mode === 'menu' ? '(← → switch · Enter/↓ open · q quit)' : '(Esc back · q quit)'}</Text></Text>
+  );
+
+  const statusNode = <Text> <Text dimColor>▶</Text> {statusBar}</Text>;
+
+  // Build the vertical stack of rows for the current view.
+  const rows = [];
+  rows.push(<Text key="t" dimColor>{topLine}</Text>);
+  rows.push(fullRow(headerNode, 'h'));
+  rows.push(<Text key="s1" dimColor>{sepLine}</Text>);
+  rows.push(fullRow(menuNode, 'm'));
+
+  const blank = <Text> </Text>;
+
+  if (activeTab === 'credential' && mode !== 'exit_confirm' && mode !== 'exiting') {
+    // Split body: left action menu │ right status + explanation.
+    const leftAction = (i) => {
+      const label = CRED_ACTIONS[i];
+      const sel = mode === 'cred_actions' && credSelected === i;
+      return sel
+        ? <Text backgroundColor="cyan" color="black">{padEndDisplay(' ' + label, LW)}</Text>
+        : <Text> {label}</Text>;
+    };
+    const left = [leftAction(0), leftAction(1), leftAction(2), blank, <Text dimColor> ↑↓ select · Enter</Text>];
+
+    const action = CRED_ACTIONS[credSelected];
+    const explain = action === 'Log In'
+      ? (loggedIn
+          ? ['Already logged in.', 'Press Enter to run the login flow again.']
+          : ['Press Enter to open a browser for Google', 'OAuth. Pick your account, click Allow, then', 'click Copy on the code page.'])
+      : action === 'Log Out'
+        ? ['Press Enter to delete the stored OAuth', 'credential (gemini:antigravity). You will', 'need to log in again afterward.']
+        : ['Press Enter to open agy.exe in its own', 'interactive console window.'];
+    const right = [
+      <Text bold color="cyan"> Account Status</Text>,
+      blank,
+      <Text> Version:  {cred?.version ?? '…'}</Text>,
+      <Text> Model:    {cred?.model ?? '…'}</Text>,
+      <Text> Account:  {loggedIn
+        ? <Text color="green">{cred?.email ?? 'logged in'}</Text>
+        : <Text color="yellow">not logged in</Text>}</Text>,
+      blank,
+      <Text bold> {action}</Text>,
+      ...explain.map((l) => <Text dimColor> {l}</Text>),
+    ];
+    if (loginBusy) { right.push(blank, <Text color="yellow"> ▶ {loginMsg}</Text>); }
+
+    const n = Math.max(left.length, right.length, termRows - 9);
+    rows.push(<Text key="s2" dimColor>{sepDown}</Text>);
+    for (let i = 0; i < n; i++) rows.push(splitRow(left[i] ?? blank, right[i] ?? blank, 'c' + i));
+    rows.push(<Text key="s3" dimColor>{sepUp}</Text>);
+  } else {
+    // Full-width body: Clean Exit hint / confirm / exiting.
+    let body;
+    if (mode === 'exiting') {
+      body = [<Text color="yellow"> Killing processes and exiting…</Text>];
+    } else if (mode === 'exit_confirm') {
+      body = [
+        <Text bold color="red"> Kill all agy, Antigravity and agy_service processes?</Text>,
+        <Text dimColor> This guarantees no ghost processes before your next test.</Text>,
+        blank,
+        <Text> <Text backgroundColor={exitConfirmSelected === 0 ? 'cyan' : undefined} color={exitConfirmSelected === 0 ? 'black' : undefined}> Cancel </Text>
+          {'   '}<Text backgroundColor={exitConfirmSelected === 1 ? 'red' : undefined} color={exitConfirmSelected === 1 ? 'black' : undefined}> Kill everything </Text></Text>,
+      ];
+    } else {
+      body = [<Text dimColor> Press Enter to kill all agy + service processes and quit.</Text>];
+    }
+    const n = Math.max(body.length, termRows - 9);
+    rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
+    for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'b' + i));
+    rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
+  }
+
+  rows.push(fullRow(statusNode, 'st'));
+  rows.push(<Text key="b" dimColor>{botLine}</Text>);
+
   return (
-    <Box flexDirection="column" height={termRows}>
+    <Box flexDirection="column">
       {!isRawModeSupported && (
-        <Box borderStyle="single" borderColor="red" paddingX={1}>
-          <Text color="red">Keyboard input unavailable — run from a real terminal (double-click run_ink.bat).</Text>
-        </Box>
+        <Text color="red">Keyboard input unavailable — run from a real terminal (double-click run.bat).</Text>
       )}
-      <Header serviceStatus={serviceStatus} agyStatus={agyStatus} />
-      <MenuBar activeTab={activeTab} mode={mode} />
-
-      <Box flexGrow={1} height={mainHeight} flexDirection="row">
-        {mode === 'exit_confirm' ? (
-          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
-            <ConfirmModal
-              lines={[
-                'Clean Exit will kill ALL agy, Antigravity, and',
-                'agy_service.py processes, then quit this TUI.',
-                '',
-                'This guarantees no ghost processes are left before',
-                'your next test.',
-              ]}
-              selected={exitConfirmSelected}
-            />
-          </Box>
-        ) : mode === 'exiting' ? (
-          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
-            <Text color="yellow">Killing processes and exiting…</Text>
-          </Box>
-        ) : activeTab === 'credential' ? (
-          <>
-            <CredentialActions selected={credSelected} mode={mode} height={mainHeight} width={leftPanelWidth} />
-            <CredentialStatus selected={credSelected} height={mainHeight} width={rightPanelWidth}
-              cred={cred} loggedIn={loggedIn} busy={loginBusy} busyMsg={loginMsg} />
-          </>
-        ) : (
-          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
-            <Text dimColor>Press Enter for Clean Exit (kills all agy + service processes).</Text>
-          </Box>
-        )}
-      </Box>
-
-      <StatusBar message={statusBar} />
+      {rows}
     </Box>
   );
 }
