@@ -88,7 +88,7 @@ Write-Host "Building TUI..." -ForegroundColor Yellow
 & "$nodeDir\node.exe" build.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Build failed"; Remove-Item $lockFile -Force -ErrorAction SilentlyContinue; Read-Host; exit 1 }
 
-Write-Host "Starting TUI..." -ForegroundColor Green
+Clear-Host
 & "$nodeDir\node.exe" "dist\app.mjs"
 
 Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
