@@ -18,3 +18,8 @@ pywin32
 
 # Process and network monitoring to avoid flashing powershell windows
 psutil
+
+# HTTP bridge for the Ink TUI (agy_service.py) — already pulled in transitively
+# by mcp[cli], listed explicitly since agy_service.py imports them directly
+fastapi
+uvicorn

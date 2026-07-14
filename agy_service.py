@@ -1,0 +1,239 @@
+"""HTTP bridge for the Ink TUI — thin FastAPI wrapper over agy_core.
+
+Mirrors the shape of D:\\AI\\Gemi_MCP_V2\\Gemi_Engine_V2\\engine_service.py: one
+small service file, routes call straight into the existing core module, no
+new business logic lives here. All routes are plain `def` (not `async def`)
+so FastAPI dispatches each one to its threadpool automatically — agy_core
+calls are blocking (gRPC, sqlite, subprocess) and must never sit on the
+asyncio event loop.
+"""
+import json
+import logging
+import os
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Optional
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+import agy_core
+from agy_core import AGY_BIN
+
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "service.log")
+_log_handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3)
+logging.basicConfig(
+    handlers=[_log_handler],
+    format="%(asctime)s %(levelname)-8s %(name)-20s %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    level=logging.INFO,
+)
+logger = logging.getLogger("agy_service")
+
+app = FastAPI(title="AGY MCP Service")
+
+_SETTINGS_PATH = Path(os.path.expanduser("~")) / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+def _read_settings() -> dict:
+    if _SETTINGS_PATH.exists():
+        try:
+            return json.loads(_SETTINGS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _write_settings(data: dict) -> None:
+    _SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _SETTINGS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _agy_version() -> str:
+    import subprocess
+    try:
+        result = subprocess.run(
+            [str(AGY_BIN), "--version"],
+            capture_output=True, text=True, timeout=5,
+            creationflags=0x08000000,
+        )
+        line = (result.stdout or result.stderr or "").strip().splitlines()
+        return line[0] if line else "(unknown)"
+    except Exception:
+        return "(unknown)"
+
+
+def _agy_processes() -> list[dict]:
+    import psutil
+    procs = []
+    for p in psutil.process_iter(attrs=["pid", "name", "memory_info"]):
+        try:
+            name = p.info["name"]
+            if name and name.lower() in ("agy", "antigravity", "agy.exe", "antigravity.exe"):
+                mem = p.info["memory_info"]
+                procs.append({
+                    "pid": p.info["pid"],
+                    "name": name[:-4] if name.lower().endswith(".exe") else name,
+                    "mb": int(mem.rss / (1024 * 1024)) if mem else 0,
+                })
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    procs.sort(key=lambda x: x["pid"])
+    return procs
+
+
+def _profile_email() -> str:
+    try:
+        import win32cred
+        cred = win32cred.CredRead("gemini:antigravity", win32cred.CRED_TYPE_GENERIC)
+        blob = json.loads(cred["CredentialBlob"].decode("utf-8"))
+        access_token = blob["token"]["access_token"]
+        import urllib.request
+        req = urllib.request.Request(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as res:
+            info = json.loads(res.read().decode("utf-8"))
+            return info.get("email", "(not signed in)")
+    except Exception:
+        return "(not signed in)"
+
+
+# ── Health / status ──────────────────────────────────────────────────────
+
+@app.get("/health")
+def health():
+    grpc_port, _ = agy_core._find_existing_grpc_port()
+    return {
+        "status": "ok",
+        "service_pid": os.getpid(),
+        "grpc_attached": grpc_port is not None,
+        "grpc_port": grpc_port,
+    }
+
+
+@app.get("/credential")
+def credential():
+    return {
+        "version": _agy_version(),
+        "model": _read_settings().get("model") or "(none)",
+        "email": _profile_email(),
+        "processes": _agy_processes(),
+        "trusted_workspaces": _read_settings().get("trustedWorkspaces", []),
+    }
+
+
+class WorkspaceRequest(BaseModel):
+    path: str
+
+
+@app.post("/credential/workspace")
+def add_workspace(req: WorkspaceRequest):
+    data = _read_settings()
+    ws = data.get("trustedWorkspaces", [])
+    if req.path not in ws:
+        ws.append(req.path)
+        data["trustedWorkspaces"] = ws
+        _write_settings(data)
+    return {"trusted_workspaces": ws}
+
+
+@app.delete("/credential/workspace/{index}")
+def remove_workspace(index: int):
+    data = _read_settings()
+    ws = data.get("trustedWorkspaces", [])
+    if 0 <= index < len(ws):
+        ws.pop(index)
+        data["trustedWorkspaces"] = ws
+        _write_settings(data)
+    return {"trusted_workspaces": ws}
+
+
+@app.post("/login")
+def login():
+    from oauth_login import run_login
+    events: list[str] = []
+    ok = run_login(events.append)
+    return {"success": ok, "log": events}
+
+
+@app.post("/logout")
+def logout():
+    result = agy_core.logout()
+    agy_core.reset_warm()
+    return result
+
+
+@app.post("/shutdown_agy")
+def shutdown_agy():
+    import subprocess
+    for name in ("agy.exe", "Antigravity.exe"):
+        subprocess.run(
+            ["taskkill", "/F", "/IM", name, "/T"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,
+        )
+    return {"status": "sent"}
+
+
+# ── Models ────────────────────────────────────────────────────────────────
+
+@app.get("/models")
+def models():
+    return {"models": agy_core.list_models(), "selected": _read_settings().get("model")}
+
+
+class ModelRequest(BaseModel):
+    model: str
+
+
+@app.post("/model")
+def set_model(req: ModelRequest):
+    data = _read_settings()
+    data["model"] = req.model
+    _write_settings(data)
+    return {"selected": req.model}
+
+
+# ── Quota / context ──────────────────────────────────────────────────────
+
+@app.get("/quota")
+def quota():
+    result = agy_core.get_quota_summary()
+    if result is None:
+        return {"quota": None}
+    return {"quota": result}
+
+
+@app.get("/context")
+def context(conversation_id: Optional[str] = None):
+    return agy_core.get_context_stats(conversation_id)
+
+
+# ── Conversations ────────────────────────────────────────────────────────
+
+@app.get("/conversations")
+def conversations(limit: int = 20):
+    return {"conversations": agy_core.list_conversations(limit=limit)}
+
+
+@app.get("/conversation/{conv_id}")
+def conversation(conv_id: str):
+    try:
+        return {"turns": agy_core.read_conversation(conv_id)}
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+if __name__ == "__main__":
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "service_config.json")
+    port = 18901
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            port = int(json.load(f).get("port", port))
+    except Exception:
+        pass
+    logger.info("service starting on :%d", port)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
