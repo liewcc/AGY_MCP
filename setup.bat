@@ -1,5 +1,34 @@
 @echo off
 setlocal enabledelayedexpansion
+
+REM ── Guard: do not run inside an AI-assistant sandbox ─────────────────────────
+REM Terminals spawned by Claude Code (and similar AI coding assistants) run in a
+REM sandbox that REDIRECTS %LOCALAPPDATA% writes into the assistant's own private
+REM per-app storage (…\Packages\<App>\LocalCache\Local\…). If agy is installed
+REM from here it lands in that private store and is INVISIBLE to normal programs,
+REM so the control panel later reports "agy.exe not found" even though agy seems
+REM installed. This exact failure cost a lot of debugging once — refuse up front.
+REM A normal Explorer double-click / user-opened terminal has none of these vars.
+if defined CLAUDECODE goto :sandbox_warn
+if defined AI_AGENT   goto :sandbox_warn
+if defined CURSOR_TRACE_ID goto :sandbox_warn
+goto :sandbox_ok
+:sandbox_warn
+echo ============================================================
+echo  WARNING: setup is running inside an AI-assistant sandbox.
+echo  (Detected CLAUDECODE / AI_AGENT / CURSOR_TRACE_ID.)
+echo.
+echo  Installs from here are redirected into the assistant's
+echo  PRIVATE storage and are invisible to normal programs, so
+echo  the control panel will later say "agy.exe not found".
+echo.
+echo  Close this and run setup.bat from a NORMAL terminal:
+echo  double-click it in Explorer, or open your own PowerShell.
+echo ============================================================
+set /p SANDBOX_PROCEED="Proceed anyway? (not recommended) (y/n): "
+if /i not "!SANDBOX_PROCEED!"=="y" exit /b 1
+:sandbox_ok
+
 REM Check if agy CLI is already installed
 if exist "%LOCALAPPDATA%\agy\bin\agy.exe" (
     echo [OK] agy CLI found at %LOCALAPPDATA%\agy\bin\agy.exe
