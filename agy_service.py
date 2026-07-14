@@ -19,7 +19,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 import agy_core
-from agy_core import AGY_BIN
 
 LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "service.log")
 _log_handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3)
@@ -54,7 +53,7 @@ def _agy_version() -> str:
     import subprocess
     try:
         result = subprocess.run(
-            [str(AGY_BIN), "--version"],
+            [str(agy_core._resolve_agy_bin()), "--version"],
             capture_output=True, text=True, timeout=5,
             creationflags=0x08000000,
         )
@@ -201,7 +200,7 @@ def console():
     """Open agy.exe in its own console window for interactive use."""
     import subprocess
     try:
-        subprocess.Popen([str(AGY_BIN)], creationflags=0x00000010)  # CREATE_NEW_CONSOLE
+        subprocess.Popen([str(agy_core._resolve_agy_bin())], creationflags=0x00000010)  # CREATE_NEW_CONSOLE
         return {"status": "launched"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

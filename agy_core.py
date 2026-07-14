@@ -56,10 +56,29 @@ _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 _HOME = os.path.expanduser("~")
 
-AGY_BIN = os.environ.get(
-    "AGY_BIN",
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), "agy", "bin", "agy.exe"),
-)
+def _resolve_agy_bin() -> str:
+    """Locate agy.exe robustly.
+
+    Priority: explicit AGY_BIN env override → the standard install path →
+    whatever `agy` resolves to on PATH. The PATH fallback matters because agy
+    self-updates (seen 1.1.1 → 1.1.2 mid-session); during an update the binary
+    at the standard path can be momentarily replaced/locked, and some installs
+    only expose agy via PATH. We return the first candidate that exists, else
+    the standard path (so error messages still name the expected location).
+    """
+    override = os.environ.get("AGY_BIN")
+    if override:
+        return override
+    standard = os.path.join(os.environ.get("LOCALAPPDATA", ""), "agy", "bin", "agy.exe")
+    if os.path.isfile(standard):
+        return standard
+    on_path = shutil.which("agy")
+    if on_path:
+        return on_path
+    return standard
+
+
+AGY_BIN = _resolve_agy_bin()
 CONV_DIR = os.environ.get(
     "AGY_CONV_DIR",
     os.path.join(_HOME, ".gemini", "antigravity-cli", "conversations"),

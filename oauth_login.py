@@ -25,9 +25,11 @@ try:
 except ImportError:  # pywin32 missing → treat as "can't confirm login"
     win32cred = None
 
+import shutil
+
 from agy_core import (
     _conpty_start, _read_pty, _conpty_kill, _ANSI,
-    _ensure_console_session, _k32, AGY_BIN,
+    _ensure_console_session, _k32, AGY_BIN, _resolve_agy_bin,
 )
 
 DEBUG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -136,12 +138,15 @@ def run_login(status=log) -> bool:
 
     # ── Phase 1: start agy, scrape the OAuth URL ──────────────────────────────
     status("Starting agy …")
-    if not os.path.isfile(AGY_BIN):
-        status(f"[red]agy.exe not found at {AGY_BIN}[/red]")
+    # Re-resolve at call time: agy self-updates, so the path cached at import
+    # can be momentarily stale/missing during an update.
+    agy_bin = _resolve_agy_bin()
+    if not os.path.isfile(agy_bin):
+        status(f"[red]agy.exe not found (looked at {agy_bin}, PATH: {shutil.which('agy') or 'not on PATH'})[/red]")
         return False
     ctypes.set_last_error(0)
     _ensure_console_session()
-    res = _conpty_start(f'"{AGY_BIN}"', width=4096)   # wide => URL won't line-wrap
+    res = _conpty_start(f'"{agy_bin}"', width=4096)   # wide => URL won't line-wrap
     if res is None:
         err = ctypes.get_last_error()
         hwnd = _k32.GetConsoleWindow()
