@@ -44,22 +44,28 @@ $py = Join-Path $env:LOCALAPPDATA "Python\bin\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 $pyw = if ($py -like "*python.exe") { $py -replace 'python\.exe$', 'pythonw.exe' } else { $py }
 
-if (Test-Service) {
-    Write-Host "agy_service already running on :$port." -ForegroundColor Green
-} else {
-    Write-Host "agy_service offline - starting it..." -ForegroundColor Yellow
-    $logOut = Join-Path $root "service_stdout.log"
-    $logErr = Join-Path $root "service_stderr.log"
-    Start-Process -FilePath $pyw -ArgumentList "agy_service.py" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $logOut -RedirectStandardError $logErr | Out-Null
-    Write-Host "  Waiting for service to come up..." -ForegroundColor Yellow
-    $ready = $false
-    foreach ($i in 1..20) {
-        Start-Sleep -Milliseconds 500
-        if (Test-Service) { $ready = $true; break }
-    }
-    if ($ready) { Write-Host "  Service is up." -ForegroundColor Green }
-    else { Write-Warning "  Service did not respond in time - see service_stderr.log." }
+# Always start a FRESH service. Reusing whatever happens to be bound to the port
+# risks attaching to a stale/broken instance from a previous run (which showed up
+# as "ConPTY failed to start agy" / version "(unknown)"). Kill any lingering
+# agy_service.py first, then launch a known-good one running current code.
+Write-Host "Clearing any stale agy_service.py..." -ForegroundColor Yellow
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like "*agy_service.py*" -and $_.Name -like "python*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 500
+
+Write-Host "Starting agy_service..." -ForegroundColor Yellow
+$logOut = Join-Path $root "service_stdout.log"
+$logErr = Join-Path $root "service_stderr.log"
+Start-Process -FilePath $pyw -ArgumentList "agy_service.py" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $logOut -RedirectStandardError $logErr | Out-Null
+Write-Host "  Waiting for service to come up..." -ForegroundColor Yellow
+$ready = $false
+foreach ($i in 1..20) {
+    Start-Sleep -Milliseconds 500
+    if (Test-Service) { $ready = $true; break }
 }
+if ($ready) { Write-Host "  Service is up." -ForegroundColor Green }
+else { Write-Warning "  Service did not respond in time - see service_stderr.log." }
 
 $env:PATH = "$nodeDir;" + $env:PATH
 Set-Location $tuiDir

@@ -203,7 +203,9 @@ function App() {
   const termCols = termSize.cols;
   const mainHeight = Math.max(8, termRows - 7);
   const leftPanelWidth = 22;
-  const rightPanelWidth = Math.max(30, termCols - leftPanelWidth - 2);
+  // Panels sum to exactly termCols so their outer border aligns with the
+  // full-width Header/MenuBar/StatusBar boxes above and below (no -2 slack).
+  const rightPanelWidth = Math.max(30, termCols - leftPanelWidth);
 
   // ── State ──
   const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'exit_confirm' | 'exiting'
