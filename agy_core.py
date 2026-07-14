@@ -720,77 +720,30 @@ _MODEL_NAME_RE = re.compile(r'((?:Gemini|Claude|GPT)[A-Za-z0-9 .\-]*\([A-Za-z]+\
 _PICKER_MODEL_RE = re.compile(r'^(?:Gemini|Claude|GPT).+\([A-Za-z][A-Za-z0-9 ]*\)$')
 
 
-def _models_from_model_picker() -> list[str]:
-    """Parse agy's own `/model` picker for the list of selectable models.
-
-    This is agy's source of truth and needs only the CLI — no IDE, no gRPC.
-    Spawns agy in a ConPTY, types ``/model``, presses Enter to open the picker,
-    captures the "Switch Model" overlay, then kills the process. Returns [] on
-    any failure so the caller can fall back to the settings.json model.
-    """
-    if not os.path.isfile(AGY_BIN):
-        return []
-    _ensure_console_session()
-    res = _conpty_start(f'"{AGY_BIN}"')
-    if res is None:
-        return []
-    hpc, pi, in_write, out_read = res
-    chunks, t = _read_pty(out_read)
-    pid = pi.dwProcessId
-    written = wintypes.DWORD(0)
-    try:
-        time.sleep(5.0)                       # wait for prompt + (re)sign-in
-        for ch in b"/model":                  # type slowly so autocomplete keeps up
-            _k32.WriteFile(in_write, bytes([ch]), 1, ctypes.byref(written), None)
-            time.sleep(0.03)
-        time.sleep(1.0)
-        _k32.WriteFile(in_write, b"\r", 1, ctypes.byref(written), None)  # open picker
-        time.sleep(4.0)                       # let the full list render
-    finally:
-        _conpty_kill(pid, hpc, pi, in_write, out_read)
-        t.join(timeout=3.0)
-
-    raw = b"".join(chunks).decode("utf-8", "replace")
-    clean = _ANSI.sub("", raw)
-    clean = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', clean)
-
-    # Model rows sit between a "Switch Model" header and the "Keyboard:" footer.
-    # The overlay repaints several times, so scan every render and dedupe.
-    models: list[str] = []
-    seen: set[str] = set()
-    in_section = False
-    for ln in clean.splitlines():
-        s = ln.strip()
-        if "Switch Model" in s:                # header (may be glued to other text)
-            in_section = True
-            continue
-        if s.startswith("Keyboard:") or s.startswith("? for shortcuts"):
-            in_section = False
-            continue
-        if not in_section:
-            continue
-        s = re.sub(r'^[>\s]+', '', s)                     # drop selection marker
-        s = re.sub(r'\s*\(current\)\s*$', '', s).strip()  # drop (current) tag
-        if _PICKER_MODEL_RE.match(s) and s not in seen:
-            seen.add(s)
-            models.append(s)
-    return models
-
-
 def list_models() -> list[str]:
-    """Return agy's selectable models by parsing its own `/model` picker.
+    """Return agy's selectable models via the `agy models` subcommand.
 
-    Source of truth is the interactive ``/model`` overlay — no IDE and no gRPC
-    (the gRPC GetAvailableModels path only ever returned the current model).
-    Falls back to the settings.json current model if the picker can't be read.
+    `agy models` prints the full list to stdout and exits — no IDE, no gRPC, no
+    interactive picker. Despite an earlier belief, it does NOT require a TTY, so
+    a plain piped subprocess captures it fine even inside a headless MCP server.
+    Falls back to the settings.json current model if the command fails.
     """
     current = _settings_model()
-    models = _models_from_model_picker()
-    if not models:
+    if not os.path.isfile(AGY_BIN):
         return [current] if current else []
-    if current and current not in models:
+
+    out = run_agy_subcommand("models", timeout=30)
+    models: list[str] = []
+    seen: set[str] = set()
+    for line in _ANSI.sub("", out).split("\n"):
+        line = line.strip()
+        if _PICKER_MODEL_RE.match(line) and line not in seen:
+            seen.add(line)
+            models.append(line)
+
+    if current and current not in seen:
         models.insert(0, current)
-    return models
+    return models if models else ([current] if current else [])
 
 
 def _parse_quota_proto(data: bytes) -> dict | None:
