@@ -151,12 +151,42 @@ def remove_workspace(index: int):
     return {"trusted_workspaces": ws}
 
 
+import threading
+
+# Login can take up to 5 minutes (agy_core.oauth_login.run_login waits for the
+# user to Allow + Copy the auth code in their browser). A single blocking HTTP
+# request would need a client-side timeout to match, so instead this runs the
+# flow in a background thread and the TUI polls /login/status for progress.
+_login_lock = threading.Lock()
+_login_state = {"running": False, "done": False, "success": None, "log": []}
+
+
+def _run_login_thread():
+    from oauth_login import run_login
+    try:
+        ok = run_login(lambda msg: _login_state["log"].append(msg))
+        _login_state["success"] = ok
+    except Exception as e:
+        _login_state["log"].append(f"[red]Error: {e}[/red]")
+        _login_state["success"] = False
+    finally:
+        _login_state["running"] = False
+        _login_state["done"] = True
+
+
 @app.post("/login")
 def login():
-    from oauth_login import run_login
-    events: list[str] = []
-    ok = run_login(events.append)
-    return {"success": ok, "log": events}
+    with _login_lock:
+        if _login_state["running"]:
+            return {"started": False, "reason": "already running"}
+        _login_state.update({"running": True, "done": False, "success": None, "log": []})
+        threading.Thread(target=_run_login_thread, daemon=True).start()
+    return {"started": True}
+
+
+@app.get("/login/status")
+def login_status():
+    return dict(_login_state)
 
 
 @app.post("/logout")
@@ -164,6 +194,17 @@ def logout():
     result = agy_core.logout()
     agy_core.reset_warm()
     return result
+
+
+@app.post("/console")
+def console():
+    """Open agy.exe in its own console window for interactive use."""
+    import subprocess
+    try:
+        subprocess.Popen([str(AGY_BIN)], creationflags=0x00000010)  # CREATE_NEW_CONSOLE
+        return {"status": "launched"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/shutdown_agy")

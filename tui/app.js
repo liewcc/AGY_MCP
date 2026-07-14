@@ -1,409 +1,435 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { render, Box, Text, useInput, useApp, useStdin } from 'ink';
+import { render, Box, Text, useInput, useApp, useStdin, useStdout } from 'ink';
+import { exec } from 'child_process';
+import { promisify } from 'util';
 import { agy } from './agy_client.js';
 
-// ── Header ───────────────────────────────────────────────────────────────
+const execAsync = promisify(exec);
 
-const Header = React.memo(function Header({ serviceUp, grpcUp }) {
-  const svcColor = serviceUp ? 'green' : 'red';
-  const grpcColor = grpcUp ? 'green' : 'yellow';
+// ── Display-width helpers (CJK-aware; copied from Gemi_MCP_V2/tui/app.js) ──────
+
+function displayWidth(str) {
+  let w = 0;
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (
+      (cp >= 0x1100 && cp <= 0x115F) ||
+      (cp >= 0x2E80 && cp <= 0x303F) ||
+      (cp >= 0x3040 && cp <= 0x33FF) ||
+      (cp >= 0x3400 && cp <= 0x4DBF) ||
+      (cp >= 0x4E00 && cp <= 0x9FFF) ||
+      (cp >= 0xAC00 && cp <= 0xD7AF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFF00 && cp <= 0xFF60) ||
+      (cp >= 0x1F300 && cp <= 0x1F64F)
+    ) { w += 2; } else { w += 1; }
+  }
+  return w;
+}
+
+function padEndDisplay(str, targetWidth) {
+  const dw = displayWidth(str);
+  return dw >= targetWidth ? str : str + ' '.repeat(targetWidth - dw);
+}
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+const TABS = ['credential', 'exit'];
+const TAB_LABELS = { credential: ' CREDENTIAL ', exit: ' CLEAN EXIT ' };
+const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
+const MODAL_WIDTH = 58;
+
+// ── Header ────────────────────────────────────────────────────────────────────
+
+const Header = React.memo(function Header({ serviceStatus, agyStatus }) {
+  const svcColor = serviceStatus === 'online' ? 'green' : 'red';
+  const agyColor = agyStatus === 'attached' ? 'green' : 'yellow';
   return (
     <Box borderStyle="single" paddingX={1}>
-      <Text>Service: <Text color={svcColor} bold>{serviceUp ? 'online' : 'offline'}</Text></Text>
-      <Text>  │  agy/IDE: <Text color={grpcColor} bold>{grpcUp ? 'attached' : 'not attached'}</Text></Text>
+      <Text>Service: <Text color={svcColor} bold>{serviceStatus}</Text></Text>
+      <Text>  │  agy/IDE: <Text color={agyColor} bold>{agyStatus}</Text></Text>
     </Box>
   );
 });
 
-// ── Tab bar ──────────────────────────────────────────────────────────────
+// ── Menu bar (top tabs) ───────────────────────────────────────────────────────
 
-const TABS = [
-  { id: 'home', label: 'HOME' },
-  { id: 'models', label: 'MODELS' },
-  { id: 'quota', label: 'QUOTA' },
-  { id: 'content', label: 'CONTENT' },
-  { id: 'chats', label: 'CHAT HISTORY' },
-  { id: 'profile', label: 'PROFILE STATS' },
-];
-
-const TabBar = React.memo(function TabBar({ activeTab }) {
+const MenuBar = React.memo(function MenuBar({ activeTab, mode }) {
+  const isMenu = mode === 'menu';
   return (
-    <Box flexDirection="column" paddingX={1}>
-      <Box flexDirection="row">
-        {TABS.map((t, i) => (
-          <React.Fragment key={t.id}>
-            <Text
-              wrap="truncate"
-              color={activeTab === t.id ? 'cyan' : 'gray'}
-              bold={activeTab === t.id}
-            >
-              {` ${t.label} `}
+    <Box flexDirection="row" paddingX={1}>
+      {TABS.map((tab, i) => {
+        const isActive = activeTab === tab;
+        const color = isActive ? (isMenu ? 'black' : (tab === 'exit' ? 'red' : 'cyan')) : 'gray';
+        const bg = isMenu && isActive ? (tab === 'exit' ? 'red' : 'cyan') : undefined;
+        return (
+          <React.Fragment key={tab}>
+            <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>
+              {TAB_LABELS[tab]}
             </Text>
-            {i < TABS.length - 1 && <Text> </Text>}
+            <Text>  </Text>
           </React.Fragment>
-        ))}
-      </Box>
-      <Text dimColor wrap="truncate">← → tabs · ↑ ↓ select · Enter act · r reload · q quit</Text>
+        );
+      })}
+      {isMenu && <Text dimColor>(← → switch · Enter/↓ open · q quit)</Text>}
+      {!isMenu && <Text dimColor>(Esc back · q quit)</Text>}
     </Box>
   );
 });
 
-// ── Home pane ────────────────────────────────────────────────────────────
+// ── Credential: left panel (vertical action menu) ─────────────────────────────
 
-const HOME_ACTIONS = ['Log In', 'Log Out', 'Open agy Console', 'Shut Down agy/IDE'];
-
-function HomePane({ selected, statusBar, setStatusBar, credential, reloadCredential }) {
+const CredentialActions = React.memo(function CredentialActions({ selected, mode, height, width }) {
+  const active = mode === 'cred_actions';
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Credential</Text>
-      <Box marginTop={1} flexDirection="column">
-        {HOME_ACTIONS.map((action, i) => (
-          <Text key={action} color={i === selected ? 'black' : undefined} backgroundColor={i === selected ? 'cyan' : undefined}>
+    <Box flexDirection="column" width={width} height={height} borderStyle="single"
+         borderColor={active ? 'cyan' : undefined} paddingX={1} flexShrink={0}>
+      {CRED_ACTIONS.map((action, i) => (
+        <Box key={action}>
+          <Text
+            color={i === selected ? (active ? 'black' : 'cyan') : undefined}
+            backgroundColor={active && i === selected ? 'cyan' : undefined}
+          >
             {` ${action} `}
           </Text>
-        ))}
-      </Box>
-      <Box marginTop={1} flexDirection="column">
-        <Text>  Version:  {credential?.version ?? '…'}</Text>
-        <Text>  Model:    {credential?.model ?? '…'}</Text>
-        <Text>  Email:    {credential?.email ?? '…'}</Text>
-      </Box>
-      <Box marginTop={1} flexDirection="column">
-        <Text bold>agy / Antigravity processes</Text>
-        {(credential?.processes ?? []).length === 0 && <Text dimColor>  (none running)</Text>}
-        {(credential?.processes ?? []).map(p => (
-          <Text key={p.pid} dimColor>{`  PID ${p.pid}  ${p.name}  ${p.mb} MB`}</Text>
-        ))}
+        </Box>
+      ))}
+      <Box marginTop={1}>
+        <Text dimColor>↑↓ select · Enter run</Text>
       </Box>
     </Box>
   );
-}
+});
 
-// ── Models pane ──────────────────────────────────────────────────────────
+// ── Credential: right panel (explanation + account status) ────────────────────
 
-function ModelsPane({ selected, models, selectedModel }) {
+const CredentialStatus = React.memo(function CredentialStatus({ selected, height, width, cred, loggedIn, busy, busyMsg }) {
+  const action = CRED_ACTIONS[selected];
+  let explain = [];
+  if (action === 'Log In') {
+    explain = loggedIn
+      ? ['Already logged in.', '', 'Press Enter to run the login flow again anyway.']
+      : ['Press Enter to open a browser for Google OAuth.', 'Pick your account, click Allow, then click Copy',
+         'on the code page — agy picks it up automatically.'];
+  } else if (action === 'Log Out') {
+    explain = ['Press Enter to delete the stored OAuth credential', '(Credential Manager: gemini:antigravity).',
+               'You will need to log in again afterward.'];
+  } else if (action === 'Console') {
+    explain = ['Press Enter to open agy.exe in its own', 'interactive console window.'];
+  }
+
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Available Models</Text>
-      <Text dimColor>Current: {selectedModel ?? '(none)'}</Text>
+    <Box flexDirection="column" width={width} height={height} borderStyle="single" paddingX={1}>
+      <Text bold color="cyan">Account Status</Text>
       <Box marginTop={1} flexDirection="column">
-        {models.length === 0 && <Text dimColor>  (no agy/Antigravity running — retrying automatically)</Text>}
-        {models.map((m, i) => {
-          const marker = m === selectedModel ? '●' : ' ';
-          const isSel = i === selected;
-          return (
-            <Text key={m} color={isSel ? 'black' : undefined} backgroundColor={isSel ? 'cyan' : undefined}>
-              {` ${marker} ${m} `}
-            </Text>
-          );
-        })}
+        <Text>  Version:  {cred?.version ?? '…'}</Text>
+        <Text>  Model:    {cred?.model ?? '…'}</Text>
+        <Text>  Account:  {loggedIn
+          ? <Text color="green">{cred?.email ?? 'logged in'}</Text>
+          : <Text color="yellow">not logged in</Text>}</Text>
       </Box>
-    </Box>
-  );
-}
-
-// ── Quota pane ───────────────────────────────────────────────────────────
-
-function fmtCountdown(ts) {
-  if (!ts) return '';
-  const secs = Math.max(0, ts - Math.floor(Date.now() / 1000));
-  const d = Math.floor(secs / 86400);
-  const h = Math.floor((secs % 86400) / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  if (d > 0) return `refreshes in ${d}d ${h}h`;
-  if (h > 0) return `refreshes in ${h}h ${m}m`;
-  return `refreshes in ${m}m`;
-}
-
-function QuotaGroup({ title, group }) {
-  if (!group) return null;
-  const weeklyPct = group.weekly_pct ?? 100;
-  const fivehPct = group.fiveh_pct ?? 100;
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      <Text bold>{title}</Text>
-      <Text>  Weekly:     {weeklyPct.toFixed(1)}%  <Text dimColor>{fmtCountdown(group.weekly_reset_ts)}</Text></Text>
-      <Text>  Five-Hour:  {fivehPct.toFixed(1)}%  <Text dimColor>{fmtCountdown(group.fiveh_reset_ts)}</Text></Text>
-    </Box>
-  );
-}
-
-function QuotaPane({ quota }) {
-  return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Quota Information</Text>
-      {!quota && <Text dimColor>No live quota — start Antigravity (or an agy session).</Text>}
-      {quota && (
-        <>
-          <QuotaGroup title="Gemini Group Limits" group={quota.gemini} />
-          <QuotaGroup title="Claude & GPT Group Limits" group={quota.claude_gpt} />
-        </>
+      <Box marginTop={1} flexDirection="column">
+        <Text bold>{action}</Text>
+        {explain.map((line, i) => <Text key={i} dimColor>{line}</Text>)}
+      </Box>
+      {busy && (
+        <Box marginTop={1}>
+          <Text color="yellow">▶ {busyMsg}</Text>
+        </Box>
       )}
     </Box>
   );
-}
+});
 
-// ── Content (context usage) pane ────────────────────────────────────────
+// ── Confirm modal (Clean Exit) ────────────────────────────────────────────────
 
-function ContentPane({ context }) {
-  if (!context || context.error) {
-    return (
-      <Box flexDirection="column" paddingX={1} paddingY={1}>
-        <Text bold color="cyan">Context Usage</Text>
-        <Text dimColor>{context?.error ?? 'No live conversation.'}</Text>
-      </Box>
-    );
-  }
-  const pct = context.pct_used ?? 0;
-  const filled = Math.round((pct / 100) * 30);
-  const bar = '■'.repeat(Math.min(filled, 30)) + '□'.repeat(Math.max(30 - filled, 0));
+const ConfirmModal = React.memo(function ConfirmModal({ lines, selected }) {
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Context Usage  {context.live && <Text color="green">● live</Text>}</Text>
-      <Text>{context.model} · {context.total_tokens?.toLocaleString()}/{context.context_limit?.toLocaleString()} tokens ({pct.toFixed(1)}%)</Text>
-      <Box marginTop={1}><Text>{bar}</Text></Box>
-    </Box>
-  );
-}
-
-// ── Chat history pane ───────────────────────────────────────────────────
-
-function ChatsPane({ selected, conversations }) {
-  return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Chat History</Text>
-      <Box marginTop={1} flexDirection="column">
-        {conversations.length === 0 && <Text dimColor>  (no conversations found)</Text>}
-        {conversations.map((c, i) => {
-          const isSel = i === selected;
-          const title = c.title || '(untitled)';
-          return (
-            <Text key={c.id} color={isSel ? 'black' : undefined} backgroundColor={isSel ? 'cyan' : undefined}>
-              {` ${title}  ·  ${c.user_turns} turn(s) `}
-            </Text>
-          );
-        })}
+    <Box flexDirection="column" width={MODAL_WIDTH + 4} borderStyle="single" borderColor="red" paddingX={1}>
+      {lines.map((line, i) => <Text key={i}>{padEndDisplay(line, MODAL_WIDTH)}</Text>)}
+      <Box marginTop={1}>
+        <Text backgroundColor={selected === 0 ? 'cyan' : undefined} color={selected === 0 ? 'black' : undefined}> Cancel </Text>
+        <Text>   </Text>
+        <Text backgroundColor={selected === 1 ? 'red' : undefined} color={selected === 1 ? 'black' : undefined}> Kill everything </Text>
       </Box>
     </Box>
   );
-}
+});
 
-// ── Profile stats pane (stub — Phase 5) ─────────────────────────────────
+// ── Status bar ────────────────────────────────────────────────────────────────
 
-function ProfilePane() {
+const StatusBar = React.memo(function StatusBar({ message }) {
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Text bold color="cyan">Profile Stats</Text>
-      <Text dimColor>Per-model daily quota history — coming in Phase 5.</Text>
+    <Box borderStyle="single" paddingX={1}>
+      <Text dimColor>▶ </Text>
+      <Text wrap="truncate">{message}</Text>
     </Box>
   );
+});
+
+// ── Process cleanup (Clean Exit) ──────────────────────────────────────────────
+
+async function killByImageName(name) {
+  try { await execAsync(`taskkill /F /IM ${name} /T`); } catch (e) { /* not running */ }
 }
 
-// ── App ──────────────────────────────────────────────────────────────────
+async function killAgyServiceProcesses() {
+  // Match by command line (agy_service.py) — python/pythonw is shared by every
+  // other MCP server on this machine, so image-name matching would be too broad.
+  const cmd = `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*agy_service.py*' } | Select-Object -ExpandProperty ProcessId"`;
+  try {
+    const { stdout } = await execAsync(cmd, { encoding: 'utf8' });
+    const pids = stdout.trim().split(/\r?\n/).map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+    await Promise.all(pids.map(pid => execAsync(`taskkill /F /PID ${pid} /T`).catch(() => {})));
+  } catch (e) { /* none found */ }
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
 
 function App() {
   const { exit } = useApp();
   const { isRawModeSupported } = useStdin();
-  const [activeTab, setActiveTab] = useState('home');
+  const { stdout } = useStdout();
+
+  // Terminal dimensions in state so a resize (SIGWINCH) re-renders the layout.
+  const [termSize, setTermSize] = useState({ rows: stdout?.rows ?? 24, cols: stdout?.columns ?? 80 });
+  useEffect(() => {
+    if (!stdout) return;
+    const onResize = () => setTermSize({ rows: stdout.rows ?? 24, cols: stdout.columns ?? 80 });
+    stdout.on('resize', onResize);
+    return () => stdout.off('resize', onResize);
+  }, [stdout]);
+  const termRows = termSize.rows;
+  const termCols = termSize.cols;
+  const mainHeight = Math.max(8, termRows - 7);
+  const leftPanelWidth = 22;
+  const rightPanelWidth = Math.max(30, termCols - leftPanelWidth - 2);
+
+  // ── State ──
+  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'exit_confirm' | 'exiting'
+  const [activeTab, setActiveTab] = useState('credential');
   const [statusBar, setStatusBar] = useState('Ready.');
-  const [serviceUp, setServiceUp] = useState(false);
-  const [grpcUp, setGrpcUp] = useState(false);
 
-  const [homeSelected, setHomeSelected] = useState(0);
-  const [credential, setCredential] = useState(null);
+  const [serviceStatus, setServiceStatus] = useState('offline');
+  const [agyStatus, setAgyStatus] = useState('not attached');
 
-  const [modelsSelected, setModelsSelected] = useState(0);
-  const [models, setModels] = useState([]);
-  const [selectedModel, setSelectedModel] = useState(null);
+  const [credSelected, setCredSelected] = useState(0);
+  const [cred, setCred] = useState(null);
+  const [loggedIn, setLoggedIn] = useState(false);
 
-  const [quota, setQuota] = useState(null);
-  const [context, setContext] = useState(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginMsg, setLoginMsg] = useState('');
 
-  const [chatsSelected, setChatsSelected] = useState(0);
-  const [conversations, setConversations] = useState([]);
+  const [exitConfirmSelected, setExitConfirmSelected] = useState(0);
 
+  // ── Refs kept in sync with state (read inside the useInput closure) ──
+  const modeRef = useRef(mode); useEffect(() => { modeRef.current = mode; }, [mode]);
   const activeTabRef = useRef(activeTab); useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
-  const homeSelectedRef = useRef(homeSelected); useEffect(() => { homeSelectedRef.current = homeSelected; }, [homeSelected]);
-  const modelsSelectedRef = useRef(modelsSelected); useEffect(() => { modelsSelectedRef.current = modelsSelected; }, [modelsSelected]);
-  const modelsRef = useRef(models); useEffect(() => { modelsRef.current = models; }, [models]);
-  const chatsSelectedRef = useRef(chatsSelected); useEffect(() => { chatsSelectedRef.current = chatsSelected; }, [chatsSelected]);
-  const conversationsRef = useRef(conversations); useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
+  const credSelectedRef = useRef(credSelected); useEffect(() => { credSelectedRef.current = credSelected; }, [credSelected]);
+  const exitConfirmSelectedRef = useRef(exitConfirmSelected); useEffect(() => { exitConfirmSelectedRef.current = exitConfirmSelected; }, [exitConfirmSelected]);
+  const loginBusyRef = useRef(loginBusy); useEffect(() => { loginBusyRef.current = loginBusy; }, [loginBusy]);
+  const loginPollRef = useRef(null);
 
+  // ── Data loading ──
   const reloadCredential = useCallback(async () => {
     try {
       const c = await agy.credential();
-      setCredential(c);
-    } catch (e) {
-      setStatusBar(`Credential load failed: ${e.message}`);
-    }
+      setCred(c);
+      setLoggedIn(!!c.email && c.email !== '(not signed in)');
+    } catch (e) { /* service offline — keep last-known */ }
   }, []);
 
-  const reloadModels = useCallback(async () => {
-    try {
-      const r = await agy.models();
-      setModels(r.models ?? []);
-      setSelectedModel(r.selected ?? null);
-    } catch (e) {
-      setStatusBar(`Models load failed: ${e.message}`);
-    }
-  }, []);
+  useEffect(() => { reloadCredential(); }, [reloadCredential]);
 
-  const reloadQuota = useCallback(async () => {
-    try {
-      const r = await agy.quota();
-      setQuota(r.quota ?? null);
-    } catch (e) {
-      setStatusBar(`Quota load failed: ${e.message}`);
-    }
-  }, []);
-
-  const reloadContext = useCallback(async () => {
-    try {
-      const r = await agy.context();
-      setContext(r);
-    } catch (e) {
-      setStatusBar(`Context load failed: ${e.message}`);
-    }
-  }, []);
-
-  const reloadConversations = useCallback(async () => {
-    try {
-      const r = await agy.conversations(20);
-      setConversations(r.conversations ?? []);
-    } catch (e) {
-      setStatusBar(`Conversations load failed: ${e.message}`);
-    }
-  }, []);
-
-  const reloadAll = useCallback(() => {
-    reloadCredential();
-    reloadModels();
-    reloadQuota();
-    reloadContext();
-    reloadConversations();
-  }, [reloadCredential, reloadModels, reloadQuota, reloadContext, reloadConversations]);
-
-  // Initial load
-  useEffect(() => { reloadAll(); }, [reloadAll]);
-
-  // Health poll (drives the header) + auto-reload on offline->online transition —
-  // this is what makes launch order (TUI before IDE) a non-issue.
-  const wasGrpcUp = useRef(false);
+  // Health poll drives the header; re-sync credential when agy attaches.
+  const wasAttached = useRef(false);
   useEffect(() => {
     const poll = setInterval(async () => {
       try {
         const h = await agy.health();
-        setServiceUp(true);
-        setGrpcUp(h.grpc_attached);
-        if (h.grpc_attached && !wasGrpcUp.current) {
-          reloadAll();
-        }
-        wasGrpcUp.current = h.grpc_attached;
+        setServiceStatus('online');
+        const attached = !!h.grpc_attached;
+        setAgyStatus(attached ? 'attached' : 'not attached');
+        if (attached && !wasAttached.current) reloadCredential();
+        wasAttached.current = attached;
       } catch {
-        setServiceUp(false);
-        setGrpcUp(false);
-        wasGrpcUp.current = false;
+        setServiceStatus('offline');
+        setAgyStatus('not attached');
+        wasAttached.current = false;
       }
     }, 3000);
     return () => clearInterval(poll);
-  }, [reloadAll]);
-
-  // Per-tab background poll (5-15s) so panes stay fresh without manual reload.
-  useEffect(() => {
-    const t = setInterval(() => {
-      switch (activeTabRef.current) {
-        case 'home': reloadCredential(); break;
-        case 'models': reloadModels(); break;
-        case 'quota': reloadQuota(); break;
-        case 'content': reloadContext(); break;
-        case 'chats': reloadConversations(); break;
-      }
-    }, 10000);
-    return () => clearInterval(t);
-  }, [reloadCredential, reloadModels, reloadQuota, reloadContext, reloadConversations]);
-
-  const doHomeAction = useCallback(async (idx) => {
-    try {
-      if (idx === 0) { setStatusBar('Logging in…'); await agy.login(); setStatusBar('Login flow finished.'); reloadCredential(); }
-      else if (idx === 1) { setStatusBar('Logging out…'); await agy.logout(); setStatusBar('Logged out.'); reloadCredential(); }
-      else if (idx === 2) { setStatusBar('agy console launch not wired yet in Phase 2.'); }
-      else if (idx === 3) { setStatusBar('Shutting down agy/IDE…'); await agy.shutdownAgy(); setStatusBar('Shutdown sent.'); }
-    } catch (e) {
-      setStatusBar(`Action failed: ${e.message}`);
-    }
   }, [reloadCredential]);
 
-  useInput((input, key) => {
-    if (input === 'q' || (key.ctrl && input === 'c')) { exit(); return; }
+  useEffect(() => () => { if (loginPollRef.current) clearInterval(loginPollRef.current); }, []);
 
-    if (key.leftArrow || key.rightArrow) {
-      const idx = TABS.findIndex(t => t.id === activeTabRef.current);
-      const next = key.leftArrow ? (idx - 1 + TABS.length) % TABS.length : (idx + 1) % TABS.length;
-      setActiveTab(TABS[next].id);
-      return;
-    }
-
-    if (input === 'r') {
-      switch (activeTabRef.current) {
-        case 'home': reloadCredential(); setStatusBar('Reloaded credential.'); break;
-        case 'models': reloadModels(); setStatusBar('Reloaded models.'); break;
-        case 'quota': reloadQuota(); setStatusBar('Reloaded quota.'); break;
-        case 'content': reloadContext(); setStatusBar('Reloaded context.'); break;
-        case 'chats': reloadConversations(); setStatusBar('Reloaded conversations.'); break;
-      }
-      return;
-    }
-
-    const tab = activeTabRef.current;
-    if (tab === 'home') {
-      if (key.upArrow) setHomeSelected(s => (s - 1 + HOME_ACTIONS.length) % HOME_ACTIONS.length);
-      if (key.downArrow) setHomeSelected(s => (s + 1) % HOME_ACTIONS.length);
-      if (key.return) doHomeAction(homeSelectedRef.current);
-    } else if (tab === 'models') {
-      const n = modelsRef.current.length;
-      if (n > 0) {
-        if (key.upArrow) setModelsSelected(s => (s - 1 + n) % n);
-        if (key.downArrow) setModelsSelected(s => (s + 1) % n);
-        if (key.return) {
-          const m = modelsRef.current[modelsSelectedRef.current];
-          agy.setModel(m).then(() => { setSelectedModel(m); setStatusBar(`Default model set: ${m}`); })
-            .catch(e => setStatusBar(`Set model failed: ${e.message}`));
+  // ── Login flow (backend runs it on a thread; we poll /login/status) ──
+  const pollLoginStatus = useCallback(() => {
+    if (loginPollRef.current) return;
+    loginPollRef.current = setInterval(async () => {
+      try {
+        const s = await agy.loginStatus();
+        const last = s.log?.length ? s.log[s.log.length - 1] : 'Waiting for the browser (Allow + Copy the code)…';
+        const clean = last.replace(/\[\/?\w+\]/g, '');
+        setLoginMsg(clean);
+        setStatusBar(clean);
+        if (s.done) {
+          clearInterval(loginPollRef.current);
+          loginPollRef.current = null;
+          setLoginBusy(false);
+          const finalMsg = s.success ? 'Login complete!' : (clean || 'Login failed.');
+          setLoginMsg(finalMsg);
+          setStatusBar(finalMsg);
+          reloadCredential();
         }
+      } catch (e) {
+        clearInterval(loginPollRef.current);
+        loginPollRef.current = null;
+        setLoginBusy(false);
+        setStatusBar(`Login status check failed: ${e.message}`);
       }
-    } else if (tab === 'chats') {
-      const n = conversationsRef.current.length;
-      if (n > 0) {
-        if (key.upArrow) setChatsSelected(s => (s - 1 + n) % n);
-        if (key.downArrow) setChatsSelected(s => (s + 1) % n);
+    }, 1000);
+  }, [reloadCredential]);
+
+  const doCredAction = useCallback(async (idx) => {
+    const action = CRED_ACTIONS[idx];
+    if (action === 'Log In') {
+      if (loginBusyRef.current) return;
+      setLoginBusy(true);
+      setLoginMsg('Starting login — a browser window should open for Google OAuth…');
+      setStatusBar('Starting login…');
+      try {
+        const r = await agy.login();
+        if (r.started === false) setLoginMsg('Login already in progress.');
+        pollLoginStatus();
+      } catch (e) {
+        setLoginBusy(false);
+        setStatusBar(`Failed to start login: ${e.message}`);
       }
+    } else if (action === 'Log Out') {
+      try {
+        setLoginBusy(true); setLoginMsg('Logging out…'); setStatusBar('Logging out…');
+        await agy.logout();
+        setLoginBusy(false); setLoginMsg('Logged out.'); setStatusBar('Logged out.');
+        reloadCredential();
+      } catch (e) {
+        setLoginBusy(false); setStatusBar(`Logout failed: ${e.message}`);
+      }
+    } else if (action === 'Console') {
+      try {
+        await agy.console();
+        setStatusBar('agy console launched.');
+      } catch (e) {
+        setStatusBar(`Console launch failed: ${e.message}`);
+      }
+    }
+  }, [pollLoginStatus, reloadCredential]);
+
+  // ── Clean exit ──
+  const doCleanExit = useCallback(async () => {
+    setMode('exiting');
+    setStatusBar('Killing agy / Antigravity / agy_service processes…');
+    try {
+      await killByImageName('agy.exe');
+      await killByImageName('Antigravity.exe');
+      await killAgyServiceProcesses();
+    } catch (e) { /* best-effort */ }
+    exit();
+    process.exit(0);
+  }, [exit]);
+
+  // ── Keyboard ──
+  useInput((char, key) => {
+    const m = modeRef.current;
+
+    // Global quit
+    if (char === 'q' || (key.ctrl && char === 'c')) {
+      if (m === 'exiting') return;
+      exit(); process.exit(0); return;
+    }
+
+    if (m === 'exiting') return;
+
+    // Clean Exit confirmation modal
+    if (m === 'exit_confirm') {
+      if (key.leftArrow || key.rightArrow) setExitConfirmSelected(s => (s === 0 ? 1 : 0));
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      if (key.return) {
+        if (exitConfirmSelectedRef.current === 1) doCleanExit();
+        else setMode('menu');
+      }
+      return;
+    }
+
+    // Inside the Credential left menu
+    if (m === 'cred_actions') {
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      if (key.upArrow) setCredSelected(s => (s - 1 + CRED_ACTIONS.length) % CRED_ACTIONS.length);
+      if (key.downArrow) setCredSelected(s => (s + 1) % CRED_ACTIONS.length);
+      if (key.return) doCredAction(credSelectedRef.current);
+      return;
+    }
+
+    // Top menu bar
+    if (m === 'menu') {
+      if (key.leftArrow || key.rightArrow) {
+        const i = TABS.indexOf(activeTabRef.current);
+        const step = key.rightArrow ? 1 : -1;
+        setActiveTab(TABS[(i + step + TABS.length) % TABS.length]);
+        return;
+      }
+      if (key.return || key.downArrow) {
+        const tab = activeTabRef.current;
+        if (tab === 'credential') setMode('cred_actions');
+        else if (tab === 'exit') { setExitConfirmSelected(0); setMode('exit_confirm'); }
+      }
+      return;
     }
   }, { isActive: isRawModeSupported });
 
+  // ── Render ──
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" height={termRows}>
       {!isRawModeSupported && (
         <Box borderStyle="single" borderColor="red" paddingX={1}>
-          <Text color="red">Keyboard input unavailable — run this from a real terminal (double-click run.bat), not a piped/non-TTY process.</Text>
+          <Text color="red">Keyboard input unavailable — run from a real terminal (double-click run_ink.bat).</Text>
         </Box>
       )}
-      <Header serviceUp={serviceUp} grpcUp={grpcUp} />
-      <TabBar activeTab={activeTab} />
-      <Box borderStyle="single" flexDirection="column" minHeight={16}>
-        {activeTab === 'home' && (
-          <HomePane selected={homeSelected} statusBar={statusBar} setStatusBar={setStatusBar}
-                    credential={credential} reloadCredential={reloadCredential} />
+      <Header serviceStatus={serviceStatus} agyStatus={agyStatus} />
+      <MenuBar activeTab={activeTab} mode={mode} />
+
+      <Box flexGrow={1} height={mainHeight} flexDirection="row">
+        {mode === 'exit_confirm' ? (
+          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
+            <ConfirmModal
+              lines={[
+                'Clean Exit will kill ALL agy, Antigravity, and',
+                'agy_service.py processes, then quit this TUI.',
+                '',
+                'This guarantees no ghost processes are left before',
+                'your next test.',
+              ]}
+              selected={exitConfirmSelected}
+            />
+          </Box>
+        ) : mode === 'exiting' ? (
+          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
+            <Text color="yellow">Killing processes and exiting…</Text>
+          </Box>
+        ) : activeTab === 'credential' ? (
+          <>
+            <CredentialActions selected={credSelected} mode={mode} height={mainHeight} width={leftPanelWidth} />
+            <CredentialStatus selected={credSelected} height={mainHeight} width={rightPanelWidth}
+              cred={cred} loggedIn={loggedIn} busy={loginBusy} busyMsg={loginMsg} />
+          </>
+        ) : (
+          <Box width={leftPanelWidth + rightPanelWidth} height={mainHeight} alignItems="center" justifyContent="center">
+            <Text dimColor>Press Enter for Clean Exit (kills all agy + service processes).</Text>
+          </Box>
         )}
-        {activeTab === 'models' && (
-          <ModelsPane selected={modelsSelected} models={models} selectedModel={selectedModel} />
-        )}
-        {activeTab === 'quota' && <QuotaPane quota={quota} />}
-        {activeTab === 'content' && <ContentPane context={context} />}
-        {activeTab === 'chats' && <ChatsPane selected={chatsSelected} conversations={conversations} />}
-        {activeTab === 'profile' && <ProfilePane />}
       </Box>
-      <Box borderStyle="single" paddingX={1}>
-        <Text dimColor>{statusBar}</Text>
-      </Box>
+
+      <StatusBar message={statusBar} />
     </Box>
   );
 }
