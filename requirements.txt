@@ -1,9 +1,6 @@
 # MCP server framework (FastMCP + CLI helpers)
 mcp[cli]
 
-# Terminal UI framework (Textual - modern TUI with better layout control)
-textual
-
 # gRPC client for RetrieveUserQuotaSummary via agy's local language server
 grpcio
 
@@ -13,7 +10,7 @@ pyyaml
 # HTTP client for background version checking
 httpx
 
-# Windows Credential Manager access (used by tui.py for OAuth profile email)
+# Windows Credential Manager access (OAuth profile email, ConPTY, gRPC attach)
 pywin32
 
 # Process and network monitoring to avoid flashing powershell windows
