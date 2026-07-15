@@ -47,8 +47,8 @@ function padCenterDisplay(str, targetWidth) {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const TABS = ['credential', 'models', 'context', 'quota', 'exit'];
-const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', context: ' CONTEXT ', quota: ' QUOTA ', exit: ' CLEAN EXIT ' };
+const TABS = ['credential', 'models', 'context', 'sessions', 'quota', 'exit'];
+const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', context: ' CONTEXT ', sessions: ' SESSIONS ', quota: ' QUOTA ', exit: ' CLEAN EXIT ' };
 const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
 const MODAL_WIDTH = 58;
 
@@ -96,7 +96,7 @@ function App() {
   const rightPanelWidth = Math.max(30, termCols - leftPanelWidth);
 
   // ── State ──
-  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'context_view' | 'quota_view' | 'exit_confirm' | 'exiting'
+  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'context_view' | 'sessions_view' | 'sessions_content' | 'quota_view' | 'exit_confirm' | 'exiting'
   const [activeTab, setActiveTab] = useState('credential');
   const [statusBar, setStatusBar] = useState('Ready.');
 
@@ -120,6 +120,11 @@ function App() {
   const [quotaData, setQuotaData] = useState(null);
   const [profilesCache, setProfilesCache] = useState({});
 
+  const [convList, setConvList] = useState([]);
+  const [convSelected, setConvSelected] = useState(0);
+  const [convTurns, setConvTurns] = useState([]);
+  const [convScroll, setConvScroll] = useState(0);
+
   // ── Refs kept in sync with state (read inside the useInput closure) ──
   const modeRef = useRef(mode); useEffect(() => { modeRef.current = mode; }, [mode]);
   const activeTabRef = useRef(activeTab); useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
@@ -129,6 +134,10 @@ function App() {
   const loginPollRef = useRef(null);
   const modelsListRef = useRef(modelsList); useEffect(() => { modelsListRef.current = modelsList; }, [modelsList]);
   const modelsSelectedRef = useRef(modelsSelected); useEffect(() => { modelsSelectedRef.current = modelsSelected; }, [modelsSelected]);
+  const convListRef = useRef(convList); useEffect(() => { convListRef.current = convList; }, [convList]);
+  const convSelectedRef = useRef(convSelected); useEffect(() => { convSelectedRef.current = convSelected; }, [convSelected]);
+  const convScrollRef = useRef(convScroll); useEffect(() => { convScrollRef.current = convScroll; }, [convScroll]);
+  const convMaxScrollRef = useRef(0);
 
   // ── Data loading ──
   const reloadCredential = useCallback(async () => {
@@ -239,6 +248,38 @@ function App() {
       setStatusBar(`Failed to load models: ${e.message}`);
     }
   }, []);
+
+  // ── Sessions tab ──
+  const loadConversations = useCallback(async () => {
+    try {
+      const r = await agy.conversations(20);
+      const list = r.conversations ?? [];
+      setConvList(list);
+      setConvSelected(0);
+      setStatusBar(`Loaded ${list.length} conversations.`);
+    } catch (e) {
+      setStatusBar(`Failed to load conversations: ${e.message}`);
+    }
+  }, []);
+
+  const loadConversation = useCallback(async (id) => {
+    try {
+      const r = await agy.conversation(id);
+      setConvTurns(r.turns ?? []);
+      setConvScroll(0);
+      setStatusBar('Conversation loaded.');
+    } catch (e) {
+      setConvTurns([]);
+      setStatusBar(`Failed to load conversation: ${e.message}`);
+    }
+  }, []);
+
+  // Auto-load selected conversation content when cursor moves or list loads.
+  useEffect(() => {
+    if (activeTab === 'sessions' && convList.length > 0 && convList[convSelected]) {
+      loadConversation(convList[convSelected].id);
+    }
+  }, [activeTab, convSelected, convList, loadConversation]);
 
   const doSetModel = useCallback(async () => {
     const list = modelsListRef.current;
@@ -370,6 +411,30 @@ function App() {
       return;
     }
 
+    // Inside the Sessions list view (LEFT focus)
+    if (m === 'sessions_view') {
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      const len = convListRef.current.length;
+      if (len > 0) {
+        if (key.upArrow) setConvSelected(s => (s - 1 + len) % len);
+        if (key.downArrow) setConvSelected(s => (s + 1) % len);
+        if (key.return || key.rightArrow) { setConvScroll(0); setMode('sessions_content'); }
+      }
+      if (char === 'r') loadConversations();
+      return;
+    }
+
+    // Inside the Sessions content view (RIGHT focus)
+    if (m === 'sessions_content') {
+      if (key.escape || key.tab) { setMode('sessions_view'); return; }
+      const mx = convMaxScrollRef.current;
+      if (key.upArrow) setConvScroll(s => Math.max(0, s - 1));
+      if (key.downArrow) setConvScroll(s => Math.min(mx, s + 1));
+      if (key.pageUp || char === 'k') setConvScroll(s => Math.max(0, s - (termRows - 10)));
+      if (key.pageDown || char === 'j') setConvScroll(s => Math.min(mx, s + (termRows - 10)));
+      return;
+    }
+
     // Inside the Quota view
     if (m === 'quota_view') {
       if (key.escape || key.tab) { setMode('menu'); return; }
@@ -390,6 +455,7 @@ function App() {
         if (tab === 'credential') setMode('cred_actions');
         else if (tab === 'models') { loadModels(); setMode('models_select'); }
         else if (tab === 'context') { loadContext(); setMode('context_view'); }
+        else if (tab === 'sessions') { loadConversations(); setMode('sessions_view'); }
         else if (tab === 'quota') { loadQuota(); setMode('quota_view'); }
         else if (tab === 'exit') { setExitConfirmSelected(0); setMode('exit_confirm'); }
       }
@@ -437,7 +503,7 @@ function App() {
     return <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>{label}</Text>;
   };
   const menuNode = (
-    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('models', ' MODELS ')}  {tabNode('context', ' CONTEXT ')}  {tabNode('quota', ' QUOTA ')}  {tabNode('exit', ' CLEAN EXIT ')}</Text>
+    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('models', ' MODELS ')}  {tabNode('context', ' CONTEXT ')}  {tabNode('sessions', ' SESSIONS ')}  {tabNode('quota', ' QUOTA ')}  {tabNode('exit', ' CLEAN EXIT ')}</Text>
   );
 
   const footerHint = (() => {
@@ -447,6 +513,8 @@ function App() {
     if (activeTab === 'credential') return '↑↓ select · Enter run · Esc back · q quit';
     if (activeTab === 'models')     return '↑↓ select · Enter set default · Esc back · q quit';
     if (activeTab === 'context')    return 'r reload · Esc back · q quit';
+    if (activeTab === 'sessions' && mode === 'sessions_content') return '↑↓ scroll · PgUp/PgDn page · Tab/Esc back · q quit';
+    if (activeTab === 'sessions')   return '↑↓ select · →/Enter view · r reload · Esc back · q quit';
     if (activeTab === 'quota')      return 'pct = remaining · r reload · Esc back · q quit';
     if (activeTab === 'exit')       return 'Enter confirm · Esc back · q quit';
     return 'Esc back · q quit';
@@ -582,6 +650,114 @@ function App() {
     rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
     for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'cx' + i));
     rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
+  } else if (activeTab === 'sessions' && mode !== 'exit_confirm' && mode !== 'exiting') {
+    // Split body: left conversation list │ right scrollable content.
+    // Sessions-specific column widths (wider right panel for content).
+    const LWs = Math.max(16, Math.round(inner * 0.30));
+    const RWs = Math.max(20, inner - LWs - 1);
+    const sepDownS = '├' + '─'.repeat(LWs) + '┬' + '─'.repeat(RWs) + '┤';
+    const sepUpS   = '├' + '─'.repeat(LWs) + '┴' + '─'.repeat(RWs) + '┤';
+    const splitRowS = (l, r, key) => (
+      <Box key={key}>{bar}<Box width={LWs}>{l}</Box>{bar}<Box width={RWs}>{r}</Box>{bar}</Box>
+    );
+    const fmtDate = (ts) => { const d = new Date(ts * 1000); const mm = String(d.getMonth() + 1).padStart(2, '0'); const dd = String(d.getDate()).padStart(2, '0'); const hh = String(d.getHours()).padStart(2, '0'); const mi = String(d.getMinutes()).padStart(2, '0'); return `${mm}-${dd} ${hh}:${mi}`; };
+    const truncDisplay = (str, maxW) => { let w = 0; let out = ''; for (const ch of str) { const cw = displayWidth(ch); if (w + cw > maxW) break; out += ch; w += cw; } return out; };
+    const wrapText = (text, w) => {
+      const result = [];
+      for (const rawLine of text.split('\n')) {
+        if (rawLine.length === 0) { result.push(''); continue; }
+        let rest = rawLine;
+        while (rest.length > 0) {
+          let cw = 0; let cut = 0;
+          for (const ch of rest) {
+            const chw = displayWidth(ch);
+            if (cw + chw > w) break;
+            cw += chw; cut += ch.length;
+          }
+          if (cut === 0) cut = 1;
+          result.push(rest.slice(0, cut));
+          rest = rest.slice(cut);
+        }
+      }
+      return result;
+    };
+    const leftFocused = mode === 'sessions_view';
+    const left = [];
+    const right = [];
+    if (convList.length === 0) {
+      left.push(<Text dimColor> No sessions.</Text>);
+    } else {
+      for (let i = 0; i < convList.length; i++) {
+        const c = convList[i];
+        const isCursor = convSelected === i;
+        const prefix = isCursor ? '● ' : '  ';
+        const titleMaxW = LWs - displayWidth(prefix) - 1;
+        const raw = c.title || c.id.slice(0, 8);
+        const title = truncDisplay(raw, titleMaxW);
+        const label = padEndDisplay(prefix + title, LWs);
+        if (isCursor && leftFocused) {
+          left.push(<Text backgroundColor="cyan" color="black">{label}</Text>);
+        } else if (isCursor) {
+          left.push(<Text color="cyan">{label}</Text>);
+        } else {
+          left.push(<Text>{label}</Text>);
+        }
+      }
+    }
+    // Right panel: full conversation content with scrolling.
+    const sel = convList[convSelected];
+    const n = Math.max(1, termRows - 10);
+    // Title wraps across multiple lines; headerRows is dynamic.
+    const titleRaw = sel ? (sel.title || sel.id.slice(0, 8)) : '';
+    const titleWrapped = sel ? wrapText(titleRaw, RWs - 1) : [];
+    const headerRows = titleWrapped.length + 2; // wrapped title lines + meta line + blank
+    const visibleRows = Math.max(1, n - headerRows);
+    if (sel) {
+      for (const tl of titleWrapped) {
+        if (!leftFocused) {
+          right.push(<Text bold color="cyan"> {tl}</Text>);
+        } else {
+          right.push(<Text dimColor> {tl}</Text>);
+        }
+      }
+      const sizeStr = sel.db_bytes != null ? (sel.db_bytes >= 1024 ? (sel.db_bytes / 1024).toFixed(1) + ' KB' : sel.db_bytes + ' B') : '';
+      right.push(<Text dimColor> Turns: {sel.user_turns ?? '?'}   Modified: {fmtDate(sel.modified)}{sizeStr ? '   Size: ' + sizeStr : ''}</Text>);
+      right.push(blank);
+      // Build flat allLines from turns.
+      const contentW = RWs - 1;
+      const allLines = [];
+      for (const t of convTurns) {
+        const isUser = (t.role || '').toLowerCase() === 'user';
+        const tag = isUser ? 'USER' : 'MODEL';
+        const color = isUser ? 'cyan' : 'green';
+        allLines.push({ text: `── ${tag} ──`, color, bold: true });
+        const wrapped = wrapText(t.text || '', contentW);
+        for (const wl of wrapped) allLines.push({ text: wl, color: undefined, bold: false });
+        allLines.push({ text: '', color: undefined, bold: false });
+      }
+      const maxScroll = Math.max(0, allLines.length - visibleRows);
+      convMaxScrollRef.current = maxScroll;
+      const scroll = Math.min(convScroll, maxScroll);
+      const visible = allLines.slice(scroll, scroll + visibleRows);
+      const hasMore = scroll < maxScroll;
+      for (let i = 0; i < visibleRows; i++) {
+        if (i === visibleRows - 1 && hasMore) {
+          right.push(<Text dimColor> [more ↓]</Text>);
+        } else {
+          const ln = visible[i];
+          if (!ln) { right.push(blank); }
+          else if (ln.bold) { right.push(<Text bold color={ln.color}> {ln.text}</Text>); }
+          else if (ln.color) { right.push(<Text color={ln.color}> {ln.text}</Text>); }
+          else { right.push(<Text> {ln.text}</Text>); }
+        }
+      }
+    } else {
+      right.push(<Text dimColor> Select a session.</Text>);
+      convMaxScrollRef.current = 0;
+    }
+    rows.push(<Text key="s2" dimColor>{sepDownS}</Text>);
+    for (let i = 0; i < n; i++) rows.push(splitRowS(left[i] ?? blank, right[i] ?? blank, 'ss' + i));
+    rows.push(<Text key="s3" dimColor>{sepUpS}</Text>);
   } else if (activeTab === 'quota' && mode !== 'exit_confirm' && mode !== 'exiting') {
     // Full-width body: quota table view.
     const resetIn = (ts) => { if (!ts) return '—'; const s = ts - Math.floor(Date.now() / 1000); if (s <= 0) return '—'; const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d > 0 ? `${d}d${h}h` : h > 0 ? `${h}h${m}m` : `${m}m`; };
