@@ -582,14 +582,14 @@ function App() {
       const q = quotaData;
       const g = q.gemini, cg = q.claude_gpt;
       // Top header
-      body.push(<Text bold> {padCenterDisplay('profile', EMAILW)}{padCenterDisplay('5 hour', CELLW * 2)}{padCenterDisplay('weekly', CELLW * 2)}</Text>);
+      body.push(<Text bold> {padCenterDisplay('profile', EMAILW)}{padCenterDisplay('Gemini', CELLW * 2)}{padCenterDisplay('Claude & GPT', CELLW * 2)}</Text>);
       // Sub header
-      body.push(<Text dimColor> {padEndDisplay('', EMAILW)}{padCenterDisplay('Gemini', CELLW)}{padCenterDisplay('Claude & GPT', CELLW)}{padCenterDisplay('Gemini', CELLW)}{padCenterDisplay('Claude & GPT', CELLW)}</Text>);
+      body.push(<Text dimColor> {padEndDisplay('', EMAILW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}</Text>);
       // Divider
       body.push(<Text dimColor> {'─'.repeat(Math.min(EMAILW + CELLW * 4, inner - 2))}</Text>);
       // Data row
       body.push(
-        <Text> {padEndDisplay(email, EMAILW)}{g ? cell(g.fiveh_pct, g.fiveh_reset_ts, g.fiveh_hit) : emptyCell}{cg ? cell(cg.fiveh_pct, cg.fiveh_reset_ts, cg.fiveh_hit) : emptyCell}{g ? cell(g.weekly_pct, g.weekly_reset_ts, g.weekly_hit) : emptyCell}{cg ? cell(cg.weekly_pct, cg.weekly_reset_ts, cg.weekly_hit) : emptyCell}</Text>
+        <Text> {padEndDisplay(email, EMAILW)}{g ? cell(g.fiveh_pct, g.fiveh_reset_ts, g.fiveh_hit) : emptyCell}{g ? cell(g.weekly_pct, g.weekly_reset_ts, g.weekly_hit) : emptyCell}{cg ? cell(cg.fiveh_pct, cg.fiveh_reset_ts, cg.fiveh_hit) : emptyCell}{cg ? cell(cg.weekly_pct, cg.weekly_reset_ts, cg.weekly_hit) : emptyCell}</Text>
       );
       body.push(blank);
     }
