@@ -3,6 +3,11 @@ import { render, Box, Text, useInput, useApp, useStdin, useStdout } from 'ink';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { agy } from './agy_client.js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STATS_FILE = path.resolve(__dirname, '../data/profile_stats.json');
 
 const execAsync = promisify(exec);
 
@@ -113,6 +118,7 @@ function App() {
 
   const [contextStats, setContextStats] = useState(null);
   const [quotaData, setQuotaData] = useState(null);
+  const [profilesCache, setProfilesCache] = useState({});
 
   // ── Refs kept in sync with state (read inside the useInput closure) ──
   const modeRef = useRef(mode); useEffect(() => { modeRef.current = mode; }, [mode]);
@@ -268,20 +274,37 @@ function App() {
 
   // ── Quota tab ──
   const loadQuota = useCallback(async () => {
+    // Always load the on-disk cache first (historic accounts).
+    let cache = {};
+    try { if (fs.existsSync(STATS_FILE)) cache = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8')); } catch { /* ignore */ }
+    setProfilesCache(cache);
     try {
       const r = await agy.quota();
       if (r.quota) {
+        const g = r.quota.gemini || {}, c = r.quota.claude_gpt || {};
+        const email = (cred?.email) ? cred.email : null;
+        if (email) {
+          cache = { ...cache, [email]: {
+            last_updated: Math.floor(Date.now() / 1000),
+            gemini_weekly_pct: g.weekly_pct ?? null, gemini_weekly_reset_ts: g.weekly_reset_ts ?? null,
+            gemini_fiveh_pct: g.fiveh_pct ?? null,  gemini_fiveh_reset_ts: g.fiveh_reset_ts ?? null,
+            claude_weekly_pct: c.weekly_pct ?? null, claude_weekly_reset_ts: c.weekly_reset_ts ?? null,
+            claude_fiveh_pct: c.fiveh_pct ?? null,  claude_fiveh_reset_ts: c.fiveh_reset_ts ?? null,
+          } };
+          setProfilesCache(cache);
+          try { fs.mkdirSync(path.dirname(STATS_FILE), { recursive: true }); fs.writeFileSync(STATS_FILE, JSON.stringify(cache, null, 2)); } catch { /* ignore */ }
+        }
         setQuotaData(r.quota);
         setStatusBar('Quota loaded.');
       } else {
         setQuotaData({ unavailable: true });
-        setStatusBar('Quota unavailable.');
+        setStatusBar('Quota unavailable (showing cached).');
       }
     } catch (e) {
       setQuotaData({ unavailable: true });
       setStatusBar(`Failed to load quota: ${e.message}`);
     }
-  }, []);
+  }, [cred]);
 
   // ── Clean exit ──
   const doCleanExit = useCallback(async () => {
@@ -562,35 +585,44 @@ function App() {
   } else if (activeTab === 'quota' && mode !== 'exit_confirm' && mode !== 'exiting') {
     // Full-width body: quota table view.
     const resetIn = (ts) => { if (!ts) return '—'; const s = ts - Math.floor(Date.now() / 1000); if (s <= 0) return '—'; const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d > 0 ? `${d}d${h}h` : h > 0 ? `${h}h${m}m` : `${m}m`; };
-    const metricColor = (pct, hit) => hit ? 'red' : pct >= 50 ? 'green' : pct >= 20 ? 'yellow' : 'red';
-    const email = (loggedIn && cred?.email) ? cred.email : 'not logged in';
-    const EMAILW = Math.max(26, displayWidth(email) + 3);
-    const CELLW = 18;
-    const cell = (pct, ts, hit) => {
-      const p = pct ?? 100;
-      const s = padCenterDisplay(`[${resetIn(ts)}] ${Math.round(p)}%`, CELLW);
-      return <Text color={metricColor(p, !!hit)}>{s}</Text>;
+    const metricColor = (pct) => {
+      const p = Math.max(0, Math.min(100, pct ?? 100));
+      const hx = (n) => Math.round(n).toString(16).padStart(2, '0');
+      let r, g;
+      if (p >= 50) { const t = (100 - p) / 50; r = 0 + t * 255; g = 200 + t * (136 - 200); }  // green(0,200,0)->orange(255,136,0)
+      else         { const t = (50 - p) / 50;  r = 255;         g = 136 + t * (0 - 136); }      // orange(255,136,0)->red(255,0,0)
+      return `#${hx(r)}${hx(g)}00`;
     };
-    const emptyCell = <Text>{padCenterDisplay('', CELLW)}</Text>;
+    const EMAILW = Math.max(26, Object.keys(profilesCache).reduce((mx, k) => Math.max(mx, displayWidth(k)), 0) + 4);
+    const CELLW = 18;
+    const cell = (pct, ts) => {
+      if (pct == null) return <Text dimColor>{padCenterDisplay('—', CELLW)}</Text>;
+      const s = padCenterDisplay(`[${resetIn(ts)}] ${Math.round(pct)}%`, CELLW);
+      return <Text color={metricColor(pct)}>{s}</Text>;
+    };
     const body = [];
-    if (!quotaData) {
+    if (!quotaData && Object.keys(profilesCache).length === 0) {
       body.push(<Text dimColor> Press Enter/↓ to load quota.</Text>);
-    } else if (quotaData.unavailable) {
-      body.push(<Text color="yellow"> Quota unavailable — agy is not reachable (log in / open agy).</Text>);
-      body.push(blank);
     } else {
-      const q = quotaData;
-      const g = q.gemini, cg = q.claude_gpt;
-      // Top header
+      // Header (group by provider)
       body.push(<Text bold> {padCenterDisplay('profile', EMAILW)}{padCenterDisplay('Gemini', CELLW * 2)}{padCenterDisplay('Claude & GPT', CELLW * 2)}</Text>);
-      // Sub header
       body.push(<Text dimColor> {padEndDisplay('', EMAILW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}</Text>);
-      // Divider
       body.push(<Text dimColor> {'─'.repeat(Math.min(EMAILW + CELLW * 4, inner - 2))}</Text>);
-      // Data row
-      body.push(
-        <Text> {padEndDisplay(email, EMAILW)}{g ? cell(g.fiveh_pct, g.fiveh_reset_ts, g.fiveh_hit) : emptyCell}{g ? cell(g.weekly_pct, g.weekly_reset_ts, g.weekly_hit) : emptyCell}{cg ? cell(cg.fiveh_pct, cg.fiveh_reset_ts, cg.fiveh_hit) : emptyCell}{cg ? cell(cg.weekly_pct, cg.weekly_reset_ts, cg.weekly_hit) : emptyCell}</Text>
-      );
+      const activeEmail = (loggedIn && cred?.email) ? cred.email : null;
+      const others = Object.keys(profilesCache).filter((k) => k !== activeEmail && k !== 'not logged in');
+      const ordered = (activeEmail ? [activeEmail] : []).concat(others);
+      if (ordered.length === 0) {
+        body.push(<Text dimColor> No accounts recorded yet — press r to load the current account's quota.</Text>);
+      } else {
+        for (const em of ordered) {
+          const e = profilesCache[em] || {};
+          const isActive = em === activeEmail;
+          const nameCell = padEndDisplay((isActive ? '● ' : '  ') + em, EMAILW);
+          body.push(
+            <Text key={em}> {isActive ? <Text color="cyan">{nameCell}</Text> : <Text dimColor>{nameCell}</Text>}{cell(e.gemini_fiveh_pct, e.gemini_fiveh_reset_ts)}{cell(e.gemini_weekly_pct, e.gemini_weekly_reset_ts)}{cell(e.claude_fiveh_pct, e.claude_fiveh_reset_ts)}{cell(e.claude_weekly_pct, e.claude_weekly_reset_ts)}</Text>
+          );
+        }
+      }
       body.push(blank);
     }
     const n = Math.max(body.length, termRows - 10);
