@@ -35,28 +35,6 @@ app = FastAPI(title="AGY MCP Service")
 # One-shot startup diagnostic: capture what THIS process actually sees, so a
 # launch-context difference (e.g. MSIX/AppContainer filesystem virtualization
 # when started from an Explorer double-click chain) is visible after the fact.
-def _write_env_diag():
-    import sys
-    std = os.path.join(os.environ.get("LOCALAPPDATA", ""), "agy", "bin", "agy.exe")
-    lines = [
-        f"sys.executable = {sys.executable}",
-        f"LOCALAPPDATA   = {os.environ.get('LOCALAPPDATA')}",
-        f"standard agy   = {std}",
-        f"isfile(std)    = {os.path.isfile(std)}",
-        f"isdir(agy bin) = {os.path.isdir(os.path.dirname(std))}",
-        f"which('agy')   = {shutil.which('agy')}",
-        f"cwd            = {os.getcwd()}",
-        f"PATH           = {os.environ.get('PATH', '')}",
-    ]
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "_service_env.txt"), "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
-    except Exception:
-        pass
-
-import shutil
-_write_env_diag()
-
 _SETTINGS_PATH = Path(os.path.expanduser("~")) / ".gemini" / "antigravity-cli" / "settings.json"
 
 
