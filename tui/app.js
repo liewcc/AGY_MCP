@@ -32,10 +32,18 @@ function padEndDisplay(str, targetWidth) {
   return dw >= targetWidth ? str : str + ' '.repeat(targetWidth - dw);
 }
 
+function padCenterDisplay(str, targetWidth) {
+  const dw = displayWidth(str);
+  if (dw >= targetWidth) return str;
+  const total = targetWidth - dw;
+  const left = Math.floor(total / 2);
+  return ' '.repeat(left) + str + ' '.repeat(total - left);
+}
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const TABS = ['credential', 'models', 'exit'];
-const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', exit: ' CLEAN EXIT ' };
+const TABS = ['credential', 'models', 'context', 'quota', 'exit'];
+const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', context: ' CONTEXT ', quota: ' QUOTA ', exit: ' CLEAN EXIT ' };
 const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
 const MODAL_WIDTH = 58;
 
@@ -83,7 +91,7 @@ function App() {
   const rightPanelWidth = Math.max(30, termCols - leftPanelWidth);
 
   // ── State ──
-  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'exit_confirm' | 'exiting'
+  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'context_view' | 'quota_view' | 'exit_confirm' | 'exiting'
   const [activeTab, setActiveTab] = useState('credential');
   const [statusBar, setStatusBar] = useState('Ready.');
 
@@ -102,6 +110,9 @@ function App() {
   const [modelsList, setModelsList] = useState([]);
   const [modelsSelected, setModelsSelected] = useState(0);
   const [modelsDefault, setModelsDefault] = useState('');
+
+  const [contextStats, setContextStats] = useState(null);
+  const [quotaData, setQuotaData] = useState(null);
 
   // ── Refs kept in sync with state (read inside the useInput closure) ──
   const modeRef = useRef(mode); useEffect(() => { modeRef.current = mode; }, [mode]);
@@ -238,6 +249,40 @@ function App() {
     }
   }, [reloadCredential]);
 
+  // ── Context tab ──
+  const loadContext = useCallback(async () => {
+    try {
+      const d = await agy.context();
+      if (d.error) {
+        setContextStats({ error: d.error });
+        setStatusBar(`Context: ${d.error}`);
+      } else {
+        setContextStats(d);
+        setStatusBar(`Context loaded (${Math.round(d.pct_used ?? 0)}% used).`);
+      }
+    } catch (e) {
+      setContextStats({ error: e.message });
+      setStatusBar(`Failed to load context: ${e.message}`);
+    }
+  }, []);
+
+  // ── Quota tab ──
+  const loadQuota = useCallback(async () => {
+    try {
+      const r = await agy.quota();
+      if (r.quota) {
+        setQuotaData(r.quota);
+        setStatusBar('Quota loaded.');
+      } else {
+        setQuotaData({ unavailable: true });
+        setStatusBar('Quota unavailable.');
+      }
+    } catch (e) {
+      setQuotaData({ unavailable: true });
+      setStatusBar(`Failed to load quota: ${e.message}`);
+    }
+  }, []);
+
   // ── Clean exit ──
   const doCleanExit = useCallback(async () => {
     setMode('exiting');
@@ -295,6 +340,20 @@ function App() {
       return;
     }
 
+    // Inside the Context view
+    if (m === 'context_view') {
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      if (char === 'r') loadContext();
+      return;
+    }
+
+    // Inside the Quota view
+    if (m === 'quota_view') {
+      if (key.escape || key.tab) { setMode('menu'); return; }
+      if (char === 'r') loadQuota();
+      return;
+    }
+
     // Top menu bar
     if (m === 'menu') {
       if (key.leftArrow || key.rightArrow) {
@@ -307,6 +366,8 @@ function App() {
         const tab = activeTabRef.current;
         if (tab === 'credential') setMode('cred_actions');
         else if (tab === 'models') { loadModels(); setMode('models_select'); }
+        else if (tab === 'context') { loadContext(); setMode('context_view'); }
+        else if (tab === 'quota') { loadQuota(); setMode('quota_view'); }
         else if (tab === 'exit') { setExitConfirmSelected(0); setMode('exit_confirm'); }
       }
       return;
@@ -353,8 +414,21 @@ function App() {
     return <Text color={color} backgroundColor={bg} bold={!isMenu && isActive}>{label}</Text>;
   };
   const menuNode = (
-    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('models', ' MODELS ')}  {tabNode('exit', ' CLEAN EXIT ')}   <Text dimColor>{mode === 'menu' ? '(← → switch · Enter/↓ open · q quit)' : '(Esc back · q quit)'}</Text></Text>
+    <Text> {tabNode('credential', ' CREDENTIAL ')}  {tabNode('models', ' MODELS ')}  {tabNode('context', ' CONTEXT ')}  {tabNode('quota', ' QUOTA ')}  {tabNode('exit', ' CLEAN EXIT ')}</Text>
   );
+
+  const footerHint = (() => {
+    if (mode === 'exiting') return '';
+    if (mode === 'exit_confirm') return '← → select · Enter confirm · Esc cancel';
+    if (mode === 'menu') return '← → switch · Enter/↓ open · q quit';
+    if (activeTab === 'credential') return '↑↓ select · Enter run · Esc back · q quit';
+    if (activeTab === 'models')     return '↑↓ select · Enter set default · Esc back · q quit';
+    if (activeTab === 'context')    return 'r reload · Esc back · q quit';
+    if (activeTab === 'quota')      return 'pct = remaining · r reload · Esc back · q quit';
+    if (activeTab === 'exit')       return 'Enter confirm · Esc back · q quit';
+    return 'Esc back · q quit';
+  })();
+  const footerNode = <Text dimColor> {footerHint}</Text>;
 
   const statusNode = <Text> <Text dimColor>▶</Text> {statusBar}</Text>;
 
@@ -376,7 +450,7 @@ function App() {
         ? <Text backgroundColor="cyan" color="black">{padEndDisplay(' ' + label, LW)}</Text>
         : <Text> {label}</Text>;
     };
-    const left = [leftAction(0), leftAction(1), leftAction(2), blank, <Text dimColor> ↑↓ select · Enter</Text>];
+    const left = [leftAction(0), leftAction(1), leftAction(2), blank];
 
     const action = CRED_ACTIONS[credSelected];
     const explain = action === 'Log In'
@@ -400,7 +474,7 @@ function App() {
     ];
     if (loginBusy) { right.push(blank, <Text color="yellow"> ▶ {loginMsg}</Text>); }
 
-    const n = Math.max(left.length, right.length, termRows - 9);
+    const n = Math.max(left.length, right.length, termRows - 10);
     rows.push(<Text key="s2" dimColor>{sepDown}</Text>);
     for (let i = 0; i < n; i++) rows.push(splitRow(left[i] ?? blank, right[i] ?? blank, 'c' + i));
     rows.push(<Text key="s3" dimColor>{sepUp}</Text>);
@@ -423,11 +497,105 @@ function App() {
         }
       }
       body.push(blank);
-      body.push(<Text dimColor> ↑↓ select · Enter set default · Esc back</Text>);
     }
-    const n = Math.max(body.length, termRows - 9);
+    const n = Math.max(body.length, termRows - 10);
     rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
     for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'ml' + i));
+    rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
+  } else if (activeTab === 'context' && mode !== 'exit_confirm' && mode !== 'exiting') {
+    // Full-width body: context usage view.
+    const fmt = (n) => n >= 1_000_000 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n);
+    const body = [];
+    if (!contextStats) {
+      body.push(<Text dimColor> Press Enter/↓ to load context usage.</Text>);
+    } else if (contextStats.error) {
+      body.push(<Text color="red"> {contextStats.error}</Text>);
+      body.push(blank);
+    } else {
+      const d = contextStats;
+      const limit = d.context_limit ?? 0;
+      const total = d.total_tokens ?? 0;
+      const pct = d.pct_used ?? 0;
+      const user = d.user_tokens ?? 0;
+      const model_t = d.model_tokens ?? 0;
+      const tool = d.tool_tokens ?? 0;
+      const free = Math.max(0, limit - total);
+      const pctOf = (n) => (n / Math.max(limit, 1) * 100).toFixed(1) + '%';
+      const liveIndicator = d.live
+        ? <Text color="green">● live</Text>
+        : <Text dimColor>○ last session</Text>;
+      body.push(<Text> <Text bold color="cyan">Context Usage</Text>  {liveIndicator}</Text>);
+      body.push(blank);
+      body.push(<Text> <Text bold>{d.model ?? '?'}</Text> · {fmt(total)}/{fmt(limit)} tokens ({pct.toFixed(1)}%)</Text>);
+      body.push(blank);
+      // Token usage grid: 30 cols × 5 rows = 150 cells
+      const totalCells = 150;
+      const filled = Math.min(totalCells, Math.floor(pct / 100 * totalCells));
+      for (let row = 0; row < 5; row++) {
+        const cells = [];
+        for (let col = 0; col < 30; col++) {
+          const idx = row * 30 + col;
+          if (idx < filled) {
+            cells.push(<Text key={col} color="cyan">■</Text>);
+          } else {
+            cells.push(<Text key={col} dimColor>□</Text>);
+          }
+          if (col < 29) cells.push(<Text key={'s' + col}> </Text>);
+        }
+        body.push(<Text> {cells}</Text>);
+      }
+      body.push(blank);
+      const cid = d.conversation_id ?? '';
+      const shortId = cid.length > 8 ? cid.slice(0, 8) + '…' : cid;
+      body.push(<Text dimColor> Conversation: {shortId}</Text>);
+      body.push(blank);
+      body.push(<Text> <Text color="cyan">●</Text> User messages:   {fmt(user).padStart(6)} tokens ({pctOf(user)})</Text>);
+      body.push(<Text> <Text color="green">●</Text> Agent responses: {fmt(model_t).padStart(6)} tokens ({pctOf(model_t)})</Text>);
+      body.push(<Text> <Text color="yellow">●</Text> Tool calls:      {fmt(tool).padStart(6)} tokens ({pctOf(tool)})</Text>);
+      body.push(<Text dimColor> □  Free space:     {fmt(free).padStart(6)} ({pctOf(free)})</Text>);
+      body.push(blank);
+    }
+    const n = Math.max(body.length, termRows - 10);
+    rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
+    for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'cx' + i));
+    rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
+  } else if (activeTab === 'quota' && mode !== 'exit_confirm' && mode !== 'exiting') {
+    // Full-width body: quota table view.
+    const resetIn = (ts) => { if (!ts) return '—'; const s = ts - Math.floor(Date.now() / 1000); if (s <= 0) return '—'; const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d > 0 ? `${d}d${h}h` : h > 0 ? `${h}h${m}m` : `${m}m`; };
+    const metricColor = (pct, hit) => hit ? 'red' : pct >= 50 ? 'green' : pct >= 20 ? 'yellow' : 'red';
+    const email = (loggedIn && cred?.email) ? cred.email : 'not logged in';
+    const EMAILW = Math.max(26, displayWidth(email) + 3);
+    const CELLW = 18;
+    const cell = (pct, ts, hit) => {
+      const p = pct ?? 100;
+      const s = padCenterDisplay(`[${resetIn(ts)}] ${Math.round(p)}%`, CELLW);
+      return <Text color={metricColor(p, !!hit)}>{s}</Text>;
+    };
+    const emptyCell = <Text>{padCenterDisplay('', CELLW)}</Text>;
+    const body = [];
+    if (!quotaData) {
+      body.push(<Text dimColor> Press Enter/↓ to load quota.</Text>);
+    } else if (quotaData.unavailable) {
+      body.push(<Text color="yellow"> Quota unavailable — agy is not reachable (log in / open agy).</Text>);
+      body.push(blank);
+    } else {
+      const q = quotaData;
+      const g = q.gemini, cg = q.claude_gpt;
+      // Top header
+      body.push(<Text bold> {padCenterDisplay('profile', EMAILW)}{padCenterDisplay('5 hour', CELLW * 2)}{padCenterDisplay('weekly', CELLW * 2)}</Text>);
+      // Sub header
+      body.push(<Text dimColor> {padEndDisplay('', EMAILW)}{padCenterDisplay('Gemini', CELLW)}{padCenterDisplay('Claude & GPT', CELLW)}{padCenterDisplay('Gemini', CELLW)}{padCenterDisplay('Claude & GPT', CELLW)}</Text>);
+      // Divider
+      body.push(<Text dimColor> {'─'.repeat(Math.min(EMAILW + CELLW * 4, inner - 2))}</Text>);
+      // Data row
+      body.push(
+        <Text> {padEndDisplay(email, EMAILW)}{g ? cell(g.fiveh_pct, g.fiveh_reset_ts, g.fiveh_hit) : emptyCell}{cg ? cell(cg.fiveh_pct, cg.fiveh_reset_ts, cg.fiveh_hit) : emptyCell}{g ? cell(g.weekly_pct, g.weekly_reset_ts, g.weekly_hit) : emptyCell}{cg ? cell(cg.weekly_pct, cg.weekly_reset_ts, cg.weekly_hit) : emptyCell}</Text>
+      );
+      body.push(blank);
+    }
+    const n = Math.max(body.length, termRows - 10);
+    rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
+    for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'qt' + i));
     rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
   } else {
     // Full-width body: Clean Exit hint / confirm / exiting.
@@ -445,13 +613,14 @@ function App() {
     } else {
       body = [<Text dimColor> Press Enter to kill all agy + service processes and quit.</Text>];
     }
-    const n = Math.max(body.length, termRows - 9);
+    const n = Math.max(body.length, termRows - 10);
     rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
     for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'b' + i));
     rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
   }
 
   rows.push(fullRow(statusNode, 'st'));
+  rows.push(fullRow(footerNode, 'ft'));
   rows.push(<Text key="b" dimColor>{botLine}</Text>);
 
   return (
