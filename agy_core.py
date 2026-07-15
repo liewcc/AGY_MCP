@@ -1345,6 +1345,16 @@ def read_conversation(conv_id: str) -> list[dict]:
     return turns
 
 
+def delete_conversation(conv_id: str) -> dict:
+    """Physically delete a conversation's .db file. Irreversible."""
+    conv_id = conv_id[:-3] if conv_id.endswith(".db") else conv_id
+    path = os.path.join(CONV_DIR, conv_id + ".db")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"no conversation db for id {conv_id!r}")
+    os.remove(path)
+    return {"deleted": conv_id}
+
+
 def format_transcript(conv_id: str) -> str:
     """Human-readable transcript string."""
     lines = []

@@ -270,6 +270,14 @@ def conversation(conv_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.delete("/conversation/{conv_id}")
+def delete_conversation(conv_id: str):
+    try:
+        return agy_core.delete_conversation(conv_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 if __name__ == "__main__":
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "service_config.json")
     port = 18901

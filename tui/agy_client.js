@@ -60,6 +60,7 @@ export const agy = {
   context:         (conversationId) => _get('/context', { conversation_id: conversationId }),
   conversations:   (limit = 20)    => _get('/conversations', { limit }),
   conversation:    (id)            => _get(`/conversation/${id}`),
+  deleteConversation: (id) => _del(`/conversation/${id}`),
 };
 
 export const SERVICE_PORT = port;

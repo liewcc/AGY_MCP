@@ -96,7 +96,7 @@ function App() {
   const rightPanelWidth = Math.max(30, termCols - leftPanelWidth);
 
   // ── State ──
-  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'context_view' | 'sessions_view' | 'sessions_content' | 'quota_view' | 'exit_confirm' | 'exiting'
+  const [mode, setMode] = useState('menu');            // 'menu' | 'cred_actions' | 'models_select' | 'context_view' | 'sessions_view' | 'sessions_content' | 'quota_view' | 'exit_confirm' | 'exiting' | 'sessions_delete_confirm'
   const [activeTab, setActiveTab] = useState('credential');
   const [statusBar, setStatusBar] = useState('Ready.');
 
@@ -111,6 +111,7 @@ function App() {
   const [loginMsg, setLoginMsg] = useState('');
 
   const [exitConfirmSelected, setExitConfirmSelected] = useState(0);
+  const [convDeleteSelected, setConvDeleteSelected] = useState(0);
 
   const [modelsList, setModelsList] = useState([]);
   const [modelsSelected, setModelsSelected] = useState(0);
@@ -130,6 +131,7 @@ function App() {
   const activeTabRef = useRef(activeTab); useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
   const credSelectedRef = useRef(credSelected); useEffect(() => { credSelectedRef.current = credSelected; }, [credSelected]);
   const exitConfirmSelectedRef = useRef(exitConfirmSelected); useEffect(() => { exitConfirmSelectedRef.current = exitConfirmSelected; }, [exitConfirmSelected]);
+  const convDeleteSelectedRef = useRef(convDeleteSelected); useEffect(() => { convDeleteSelectedRef.current = convDeleteSelected; }, [convDeleteSelected]);
   const loginBusyRef = useRef(loginBusy); useEffect(() => { loginBusyRef.current = loginBusy; }, [loginBusy]);
   const loginPollRef = useRef(null);
   const modelsListRef = useRef(modelsList); useEffect(() => { modelsListRef.current = modelsList; }, [modelsList]);
@@ -262,6 +264,19 @@ function App() {
     }
   }, []);
 
+  const doDeleteConversation = useCallback(async () => {
+    const sel = convListRef.current[convSelectedRef.current];
+    if (!sel) { setMode('sessions_view'); return; }
+    try {
+      await agy.deleteConversation(sel.id);
+      setStatusBar(`Deleted session ${sel.id.slice(0, 8)}.`);
+    } catch (e) {
+      setStatusBar(`Failed to delete: ${e.message}`);
+    }
+    await loadConversations();
+    setMode('sessions_view');
+  }, [loadConversations]);
+
   const loadConversation = useCallback(async (id) => {
     try {
       const r = await agy.conversation(id);
@@ -383,6 +398,16 @@ function App() {
       return;
     }
 
+    if (m === 'sessions_delete_confirm') {
+      if (key.leftArrow || key.rightArrow) setConvDeleteSelected(s => (s === 0 ? 1 : 0));
+      if (key.escape || key.tab) { setMode('sessions_view'); return; }
+      if (key.return) {
+        if (convDeleteSelectedRef.current === 1) doDeleteConversation();
+        else setMode('sessions_view');
+      }
+      return;
+    }
+
     // Inside the Credential left menu
     if (m === 'cred_actions') {
       if (key.escape || key.tab) { setMode('menu'); return; }
@@ -421,6 +446,7 @@ function App() {
         if (key.return || key.rightArrow) { setConvScroll(0); setMode('sessions_content'); }
       }
       if (char === 'r') loadConversations();
+      if (key.delete && convListRef.current.length > 0) { setConvDeleteSelected(0); setMode('sessions_delete_confirm'); return; }
       return;
     }
 
@@ -509,12 +535,13 @@ function App() {
   const footerHint = (() => {
     if (mode === 'exiting') return '';
     if (mode === 'exit_confirm') return '← → select · Enter confirm · Esc cancel';
+    if (mode === 'sessions_delete_confirm') return '← → select · Enter confirm · Esc cancel';
     if (mode === 'menu') return '← → switch · Enter/↓ open · q quit';
     if (activeTab === 'credential') return '↑↓ select · Enter run · Esc back · q quit';
     if (activeTab === 'models')     return '↑↓ select · Enter set default · Esc back · q quit';
     if (activeTab === 'context')    return 'r reload · Esc back · q quit';
     if (activeTab === 'sessions' && mode === 'sessions_content') return '↑↓ scroll · PgUp/PgDn page · Tab/Esc back · q quit';
-    if (activeTab === 'sessions')   return '↑↓ select · →/Enter view · r reload · Esc back · q quit';
+    if (activeTab === 'sessions')   return '↑↓ select · →/Enter view · Del delete · r reload · Esc back · q quit';
     if (activeTab === 'quota')      return 'pct = remaining · r reload · Esc back · q quit';
     if (activeTab === 'exit')       return 'Enter confirm · Esc back · q quit';
     return 'Esc back · q quit';
@@ -650,7 +677,7 @@ function App() {
     rows.push(<Text key="s2" dimColor>{sepLine}</Text>);
     for (let i = 0; i < n; i++) rows.push(fullRow(body[i] ?? blank, 'cx' + i));
     rows.push(<Text key="s3" dimColor>{sepLine}</Text>);
-  } else if (activeTab === 'sessions' && mode !== 'exit_confirm' && mode !== 'exiting') {
+  } else if (activeTab === 'sessions' && mode !== 'exit_confirm' && mode !== 'exiting' && mode !== 'sessions_delete_confirm') {
     // Split body: left conversation list │ right scrollable content.
     // Sessions-specific column widths (wider right panel for content).
     const LWs = Math.max(16, Math.round(inner * 0.30));
@@ -808,7 +835,18 @@ function App() {
   } else {
     // Full-width body: Clean Exit hint / confirm / exiting.
     let body;
-    if (mode === 'exiting') {
+    if (mode === 'sessions_delete_confirm') {
+      const sel = convList[convSelected];
+      const title = sel ? (sel.title || sel.id.slice(0, 8)) : '';
+      body = [
+        <Text bold color="red"> Delete this session permanently?</Text>,
+        <Text dimColor> {title.length > 70 ? title.slice(0, 70) + '…' : title}</Text>,
+        <Text dimColor> This removes the conversation .db file and cannot be undone.</Text>,
+        blank,
+        <Text> <Text backgroundColor={convDeleteSelected === 0 ? 'cyan' : undefined} color={convDeleteSelected === 0 ? 'black' : undefined}> Cancel </Text>
+          {'   '}<Text backgroundColor={convDeleteSelected === 1 ? 'red' : undefined} color={convDeleteSelected === 1 ? 'black' : undefined}> OK </Text></Text>,
+      ];
+    } else if (mode === 'exiting') {
       body = [<Text color="yellow"> Killing processes and exiting…</Text>];
     } else if (mode === 'exit_confirm') {
       body = [
