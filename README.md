@@ -220,6 +220,7 @@ Adjust AGY_MCP behavior using the following environment variables:
 | `AGY_TRUSTED_CWD` | First `TRUST_FOLDER` in `trustedFolders.json` | Working directory to execute headless CLI tasks. See [AGY_TRUSTED_CWD](file:///D:/AI/AGY_MCP/agy_core.py#L203). |
 | `AGY_DEFAULT_MODEL` | `Gemini 3 Pro` | Model display name used for requests. See [AGY_DEFAULT_MODEL](file:///D:/AI/AGY_MCP/agy_core.py#L67). |
 | `AGY_TIMEOUT` | `120` | Headless execution timeout limit in seconds. See [AGY_TIMEOUT](file:///D:/AI/AGY_MCP/agy_core.py#L68). |
+| `AGY_HIDDEN_DESKTOP` | unset (off) | Set to `1` to run headless `agy --print` calls on a separate hidden desktop (`CreateDesktopW`) instead of a plain no-window subprocess. Off by default — the hidden-desktop path gives the child no valid std handles and can break `agy --print` silently. Only enable it if you hit console-window flash issues the default path doesn't. |
 
 ---
 
@@ -227,6 +228,8 @@ Adjust AGY_MCP behavior using the following environment variables:
 
 ### 6.1 Tools are visible but every call fails with auth-like errors
 99% of the time this is **expired or missing OAuth**. `agy-mcp` itself has no token — it relies on the Antigravity CLI's Google session. Redo § 1.3, then verify with `get_quota`.
+
+`ask_antigravity` errors now include agy's real exit code and the tail of its own stdout/stderr — read that text first. If it doesn't mention auth/login/quota at all, the failure is something else (bad model name, missing working directory, agy itself crashing) and redoing OAuth won't help.
 
 ### 6.2 Host app does not show `mcp__agy-mcp__*` tools at all
 The host did not spawn `server.py`. Check, in this order:

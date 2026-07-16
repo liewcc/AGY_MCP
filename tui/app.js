@@ -800,7 +800,10 @@ function App() {
     const CELLW = 18;
     const cell = (pct, ts) => {
       if (pct == null) return <Text dimColor>{padCenterDisplay('—', CELLW)}</Text>;
-      const s = padCenterDisplay(`[${resetIn(ts)}] ${Math.round(pct)}%`, CELLW);
+      // Pad the percentage to a fixed width so "9%" vs "100%" don't shift the
+      // centered [reset] prefix by a stray space between rows.
+      const pctStr = `${Math.round(pct)}%`.padStart(4);
+      const s = padCenterDisplay(`[${resetIn(ts)}] ${pctStr}`, CELLW);
       return <Text color={metricColor(pct)}>{s}</Text>;
     };
     const body = [];
