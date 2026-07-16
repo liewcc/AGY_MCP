@@ -405,8 +405,9 @@ def ask_agy(
     if warmable:
         try:
             return _get_warm(model).ask(prompt, timeout_s=timeout)
-        except Exception:
-            pass  # fall through to cold path on any warm failure
+        except Exception as e:
+            print(f"[agy_core] warm path failed ({e!r}); falling back to cold --print",
+                  file=sys.stderr)
 
     if not os.path.isfile(AGY_BIN):
         raise RuntimeError(f"agy.exe not found at {AGY_BIN!r} (set AGY_BIN to override).")
@@ -424,7 +425,7 @@ def ask_agy(
     _orig = {k: os.environ.get(k) for k in _extra_env}
     os.environ.update(_extra_env)
     try:
-        _hidden_desktop_run(args, cwd=cwd, timeout=timeout)
+        rc, out_tail = _hidden_desktop_run(args, cwd=cwd, timeout=timeout)
     finally:
         for k, v in _orig.items():
             if v is None:
@@ -437,8 +438,15 @@ def ask_agy(
          if os.path.getmtime(p) >= start - 1),
         key=os.path.getmtime, reverse=True,
     )
+    if rc != 0:
+        raise RuntimeError(
+            f"agy exited with code {rc}. Output tail:\n{out_tail or '(no output captured)'}"
+        )
     if not touched:
-        raise RuntimeError("agy wrote no conversation DB (auth/quota issue?).")
+        raise RuntimeError(
+            "agy exited 0 but wrote no conversation DB. "
+            f"Output tail:\n{out_tail or '(no output captured)'}"
+        )
     for path in touched:
         answer = _answer_from_db(path)
         if answer:
@@ -662,26 +670,49 @@ def reset_warm() -> None:
             pass
 
 
+def _captured_run(args, *, env=None, cwd=None, timeout=None) -> tuple[int, str]:
+    """Run agy hidden (CREATE_NO_WINDOW) with stdout/stderr captured.
+
+    Returns (exit_code, output_tail) so callers can surface agy's own error
+    text instead of guessing at the cause.
+    """
+    res = subprocess.run(
+        args, cwd=cwd, env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        creationflags=_CREATE_NO_WINDOW, timeout=timeout,
+    )
+    combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    tail = "\n".join(combined.splitlines()[-8:])
+    return res.returncode, tail
+
+
 def _hidden_desktop_run(
     args: list,
     *,
     env: dict | None = None,
     cwd: str | None = None,
     timeout: int | None = None,
-) -> int:
+) -> tuple[int, str]:
+    """Run agy headlessly; returns (exit_code, output_tail).
+
+    Default path is _captured_run: a plain CREATE_NO_WINDOW subprocess with
+    pipes. The legacy CreateDesktopW path gave the child no valid std handles
+    (dwFlags=0, bInheritHandles=False), which broke agy --print under the MCP
+    server (HANDOFF.md §9); it is kept only behind AGY_HIDDEN_DESKTOP=1 in
+    case hidden-window regressions ever resurface.
+    """
+    if os.environ.get("AGY_HIDDEN_DESKTOP") != "1":
+        return _captured_run(args, env=env, cwd=cwd, timeout=timeout)
+
     name = f"agy_hidden_{os.getpid()}_{int(time.time()*1000) % 100000}"
     DESKTOP_ALL_ACCESS = 0x01FF
-    
+
     hdesk = ctypes.windll.user32.CreateDesktopW(
         name, None, None, 0, DESKTOP_ALL_ACCESS, None
     )
     if not hdesk:
-        res = subprocess.run(
-            args, cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=_CREATE_NO_WINDOW, timeout=timeout,
-        )
-        return res.returncode
+        return _captured_run(args, env=env, cwd=cwd, timeout=timeout)
 
     try:
         si = _STARTUPINFOW()
@@ -709,13 +740,8 @@ def _hidden_desktop_run(
         )
         
         if not success:
-            res = subprocess.run(
-                args, cwd=cwd, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=_CREATE_NO_WINDOW, timeout=timeout,
-            )
-            return res.returncode
-            
+            return _captured_run(args, env=env, cwd=cwd, timeout=timeout)
+
         try:
             wait_time = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
             res = _k32.WaitForSingleObject(pi.hProcess, wait_time)
@@ -725,7 +751,8 @@ def _hidden_desktop_run(
                 
             exit_code = wintypes.DWORD()
             _k32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code))
-            return exit_code.value
+            # ponytail: legacy desktop path has no pipes — no output to report
+            return exit_code.value, ""
         finally:
             _k32.CloseHandle(pi.hThread)
             _k32.CloseHandle(pi.hProcess)
@@ -2057,7 +2084,7 @@ if __name__ == "__main__":
     print("closed ok")
 
     before = {p.pid for p in psutil.process_iter()}
-    code = _hidden_desktop_run([str(AGY_BIN), "--version"])
+    code, _tail = _hidden_desktop_run([str(AGY_BIN), "--version"])
     after = {p.pid for p in psutil.process_iter()}
     new = [psutil.Process(p).name() for p in after - before if psutil.pid_exists(p)]
     print(f"exit_code={code}, new_procs={new}")
