@@ -119,8 +119,9 @@ async def ask_antigravity(
 
     Args:
         prompt:       The prompt / question to send.
-        model:        Model display name (default "Gemini 3 Pro", which resolves to
-                      "Gemini 3.5 Flash (Medium)"). Pass another name to switch.
+        model:        Model id from list_models(), e.g. "gemini-3.6-flash-high";
+                      the trailing segment is the reasoning effort. Omit to use
+                      whatever model/effort is selected in agy's own settings.
         add_dirs:     Absolute folder paths to expose to the agent for file/image
                       analysis. Reference the file path inside `prompt` — there is no
                       separate upload mechanism.
@@ -628,8 +629,8 @@ async def set_model(model_name: str) -> dict:
     Use `list_models` to get valid model display names.
 
     Args:
-        model_name: Model display name (e.g. "Gemini 3.5 Flash (High)").
-                    Use `list_models` to see available names.
+        model_name: Model id (e.g. "gemini-3.6-flash-high"; the trailing segment
+                    is the reasoning effort). Use `list_models` to see valid ids.
 
     Returns:
         {"output": <confirmation text>, "pid": <agy pid>} or {"error": <msg>}

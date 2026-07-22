@@ -225,7 +225,10 @@ def shutdown_agy():
 
 @app.get("/models")
 def models():
-    return {"models": agy_core.list_models(), "selected": _read_settings().get("model")}
+    models = agy_core.list_models()
+    # settings.json may still hold an old-style display name — report the slug.
+    selected = agy_core.resolve_model(_read_settings().get("model") or "", models)
+    return {"models": models, "selected": selected}
 
 
 class ModelRequest(BaseModel):

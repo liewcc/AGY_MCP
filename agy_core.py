@@ -13,7 +13,7 @@ Environment variable overrides:
   AGY_BIN          path to agy.exe  (default: %LOCALAPPDATA%\\agy\\bin\\agy.exe)
   AGY_CONV_DIR     conversations dir (default: ~/.gemini/antigravity-cli/conversations)
   AGY_TRUSTED_CWD  trusted cwd for headless runs
-  AGY_DEFAULT_MODEL model display name (default: "Gemini 3 Pro")
+  AGY_DEFAULT_MODEL model id override (default: follow agy's settings.json)
   AGY_TIMEOUT      headless call timeout in seconds (default: 120)
 """
 from __future__ import annotations
@@ -84,7 +84,11 @@ CONV_DIR = os.environ.get(
     os.path.join(_HOME, ".gemini", "antigravity-cli", "conversations"),
 )
 _AGY_HOME = os.path.join(_HOME, ".gemini", "antigravity-cli")
-DEFAULT_MODEL = os.environ.get("AGY_DEFAULT_MODEL", "Gemini 3 Pro")
+# Empty means "whatever the user picked in agy's own settings.json" — see
+# default_model(). Hardcoding a name here rots: agy retires model ids and every
+# unqualified call then dies on "model ... is not recognized".
+DEFAULT_MODEL = os.environ.get("AGY_DEFAULT_MODEL", "")
+FALLBACK_MODEL = "gemini-3.5-flash-high"
 DEFAULT_TIMEOUT = int(os.environ.get("AGY_TIMEOUT", "120"))
 _AGY_WARM = os.environ.get("AGY_WARM", "1") != "0"
 
@@ -392,7 +396,7 @@ def ask_agy(
     working_dir: str | None = None,
 ) -> tuple[str, str]:
     """Run one headless prompt through agy --print; return (answer, conversation_id)."""
-    model = model or DEFAULT_MODEL
+    model = model or default_model()
     timeout = timeout or DEFAULT_TIMEOUT
 
     # Warm-process gate: reuse persistent agy for simple single-turn prompts
@@ -781,6 +785,11 @@ def _settings_model() -> str | None:
     return None
 
 
+def default_model() -> str:
+    """Model for calls that don't name one: AGY_DEFAULT_MODEL, else agy's own pick."""
+    return DEFAULT_MODEL or _settings_model() or FALLBACK_MODEL
+
+
 def _find_existing_grpc_port() -> tuple[int, str] | tuple[None, None]:
     """Check if there is an existing agy process running and return its gRPC port and TLS cert."""
     try:
@@ -807,11 +816,32 @@ def _find_existing_grpc_port() -> tuple[int, str] | tuple[None, None]:
 _MODEL_NAME_RE = re.compile(r'((?:Gemini|Claude|GPT)[A-Za-z0-9 .\-]*\([A-Za-z]+\))')
 
 
-_PICKER_MODEL_RE = re.compile(r'^(?:Gemini|Claude|GPT).+\([A-Za-z][A-Za-z0-9 ]*\)$')
+# `agy models` emits slug ids — "gemini-3.6-flash-high", "claude-opus-4-6-thinking".
+# The trailing segment is the reasoning effort (also settable via `agy --effort`),
+# so the printed list is exactly the set of valid (model, effort) pairs.
+_PICKER_MODEL_RE = re.compile(r'^[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+$')
+
+EFFORTS = ("low", "medium", "high", "thinking")
+
+
+def normalize_model(name: str) -> str:
+    """Collapse a model label to a comparison key.
+
+    settings.json may hold the display name ("Gemini 3.5 Flash (High)") while
+    `agy models` prints the slug ("gemini-3.5-flash-high"); stripping every
+    non-alphanumeric makes the two comparable without a lookup table.
+    """
+    return re.sub(r'[^a-z0-9]', '', (name or "").lower())
+
+
+def split_effort(model_id: str) -> tuple[str, str]:
+    """Split a slug into (base, effort); effort is "" when the slug has none."""
+    base, _, tail = model_id.rpartition("-")
+    return (base, tail) if base and tail in EFFORTS else (model_id, "")
 
 
 def list_models() -> list[str]:
-    """Return agy's selectable models via the `agy models` subcommand.
+    """Return agy's selectable model ids via the `agy models` subcommand.
 
     `agy models` prints the full list to stdout and exits — no IDE, no gRPC, no
     interactive picker. Run it on a hidden desktop (via _run_hidden_capture) so
@@ -832,9 +862,20 @@ def list_models() -> list[str]:
             seen.add(line)
             models.append(line)
 
-    if current and current not in seen:
+    if current and normalize_model(current) not in {normalize_model(m) for m in models}:
         models.insert(0, current)
     return models if models else ([current] if current else [])
+
+
+def resolve_model(name: str, models: list[str] | None = None) -> str:
+    """Map a stored model label onto the matching slug from `agy models`."""
+    if not name:
+        return ""
+    key = normalize_model(name)
+    for m in (models if models is not None else list_models()):
+        if normalize_model(m) == key:
+            return m
+    return name
 
 
 def _parse_quota_proto(data: bytes) -> dict | None:
@@ -1232,7 +1273,7 @@ def get_context_stats(conv_id: str | None = None) -> dict:
     if not os.path.isfile(path):
         return {"error": f"conversation not found: {conv_id}"}
 
-    model = _settings_model() or "Gemini 3.5 Flash"
+    model = default_model()
     context_limit = _model_context_limit(model)
 
     try:
@@ -2078,7 +2119,7 @@ if __name__ == "__main__":
     os.environ["AGY_WARM"] = "1"
     print("--- warm process test ---")
     w = _WarmAgy()
-    w._boot(DEFAULT_MODEL)
+    w._boot(default_model())
     print("booted, alive:", w._alive())
     w.close()
     print("closed ok")

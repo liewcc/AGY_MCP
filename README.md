@@ -218,7 +218,7 @@ Adjust AGY_MCP behavior using the following environment variables:
 | `AGY_BIN` | `%LOCALAPPDATA%\agy\bin\agy.exe` | Absolute path to the `agy` executable file. See [AGY_BIN](file:///D:/AI/AGY_MCP/agy_core.py#L58). |
 | `AGY_CONV_DIR` | `%USERPROFILE%\.gemini\antigravity-cli\conversations` | Path to the directory where SQLite conversation files are stored. See [AGY_CONV_DIR](file:///D:/AI/AGY_MCP/agy_core.py#L62). |
 | `AGY_TRUSTED_CWD` | First `TRUST_FOLDER` in `trustedFolders.json` | Working directory to execute headless CLI tasks. See [AGY_TRUSTED_CWD](file:///D:/AI/AGY_MCP/agy_core.py#L203). |
-| `AGY_DEFAULT_MODEL` | `Gemini 3 Pro` | Model display name used for requests. See [AGY_DEFAULT_MODEL](file:///D:/AI/AGY_MCP/agy_core.py#L67). |
+| `AGY_DEFAULT_MODEL` | *(unset — follows agy's `settings.json`)* | Model id used for requests, e.g. `gemini-3.6-flash-high`. The trailing segment is the reasoning effort. See [AGY_DEFAULT_MODEL](file:///D:/AI/AGY_MCP/agy_core.py#L67). |
 | `AGY_TIMEOUT` | `120` | Headless execution timeout limit in seconds. See [AGY_TIMEOUT](file:///D:/AI/AGY_MCP/agy_core.py#L68). |
 | `AGY_HIDDEN_DESKTOP` | unset (off) | Set to `1` to run headless `agy --print` calls on a separate hidden desktop (`CreateDesktopW`) instead of a plain no-window subprocess. Off by default — the hidden-desktop path gives the child no valid std handles and can break `agy --print` silently. Only enable it if you hit console-window flash issues the default path doesn't. |
 
