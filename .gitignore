@@ -10,6 +10,7 @@ tui.sidebar-layout.bak.py
 
 # Debug / scratch logs written during development
 *.log
+*.log.*
 *_debug.json
 *_debug.txt
 
@@ -23,7 +24,6 @@ data/
 # IDE workspace artifacts
 .vscode/
 .idea/
-service.log
 
 # Ink TUI build output, deps, and portable Node runtime (setup.bat / run.ps1 fetch these)
 tui/node_modules/
