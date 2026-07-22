@@ -52,6 +52,32 @@ const TAB_LABELS = { credential: ' CREDENTIAL ', models: ' MODELS ', context: ' 
 const CRED_ACTIONS = ['Log In', 'Log Out', 'Console'];
 const MODAL_WIDTH = 58;
 
+// agy model ids are slugs whose trailing segment is the reasoning effort
+// ("gemini-3.6-flash-high"). The MODELS tab lists one row per base model and
+// picks the effort with ← →, mirroring agy's own console picker.
+const MODEL_EFFORTS = ['low', 'medium', 'high', 'thinking'];
+
+function splitEffort(id) {
+  const i = id.lastIndexOf('-');
+  const tail = i > 0 ? id.slice(i + 1) : '';
+  return MODEL_EFFORTS.includes(tail) ? [id.slice(0, i), tail] : [id, ''];
+}
+
+function groupModels(list) {
+  const groups = [];
+  for (const id of list) {
+    const [base, effort] = splitEffort(id);
+    let g = groups.find(x => x.base === base);
+    if (!g) groups.push(g = { base, efforts: [] });
+    if (effort && !g.efforts.includes(effort)) g.efforts.push(effort);
+  }
+  // agy prints high→low; show them ascending instead.
+  for (const g of groups) g.efforts.sort((a, b) => MODEL_EFFORTS.indexOf(a) - MODEL_EFFORTS.indexOf(b));
+  return groups;
+}
+
+const modelId = (g, i) => (g.efforts.length ? `${g.base}-${g.efforts[i] ?? g.efforts[0]}` : g.base);
+
 // The App renders one connected box-drawing frame directly (see the render
 // section); there are no separate bordered sub-panels to stitch together.
 
@@ -113,7 +139,8 @@ function App() {
   const [exitConfirmSelected, setExitConfirmSelected] = useState(0);
   const [convDeleteSelected, setConvDeleteSelected] = useState(0);
 
-  const [modelsList, setModelsList] = useState([]);
+  const [modelsGroups, setModelsGroups] = useState([]);   // [{ base, efforts: [] }]
+  const [modelsEffort, setModelsEffort] = useState([]);   // effort index per group
   const [modelsSelected, setModelsSelected] = useState(0);
   const [modelsDefault, setModelsDefault] = useState('');
 
@@ -134,7 +161,8 @@ function App() {
   const convDeleteSelectedRef = useRef(convDeleteSelected); useEffect(() => { convDeleteSelectedRef.current = convDeleteSelected; }, [convDeleteSelected]);
   const loginBusyRef = useRef(loginBusy); useEffect(() => { loginBusyRef.current = loginBusy; }, [loginBusy]);
   const loginPollRef = useRef(null);
-  const modelsListRef = useRef(modelsList); useEffect(() => { modelsListRef.current = modelsList; }, [modelsList]);
+  const modelsGroupsRef = useRef(modelsGroups); useEffect(() => { modelsGroupsRef.current = modelsGroups; }, [modelsGroups]);
+  const modelsEffortRef = useRef(modelsEffort); useEffect(() => { modelsEffortRef.current = modelsEffort; }, [modelsEffort]);
   const modelsSelectedRef = useRef(modelsSelected); useEffect(() => { modelsSelectedRef.current = modelsSelected; }, [modelsSelected]);
   const convListRef = useRef(convList); useEffect(() => { convListRef.current = convList; }, [convList]);
   const convSelectedRef = useRef(convSelected); useEffect(() => { convSelectedRef.current = convSelected; }, [convSelected]);
@@ -240,11 +268,17 @@ function App() {
   const loadModels = useCallback(async () => {
     try {
       const r = await agy.models();
-      const list = r.models ?? [];
-      setModelsList(list);
+      const groups = groupModels(r.models ?? []);
       const sel = r.selected ?? '';
+      const [selBase, selEffort] = splitEffort(sel);
+      setModelsGroups(groups);
+      // Non-default rows start on their highest effort; the default row starts on its own.
+      setModelsEffort(groups.map(g => {
+        const i = g.base === selBase ? g.efforts.indexOf(selEffort) : -1;
+        return i >= 0 ? i : Math.max(0, g.efforts.length - 1);
+      }));
       setModelsDefault(sel);
-      const idx = list.indexOf(sel);
+      const idx = groups.findIndex(g => g.base === selBase);
       setModelsSelected(idx >= 0 ? idx : 0);
     } catch (e) {
       setStatusBar(`Failed to load models: ${e.message}`);
@@ -297,10 +331,10 @@ function App() {
   }, [activeTab, convSelected, convList, loadConversation]);
 
   const doSetModel = useCallback(async () => {
-    const list = modelsListRef.current;
+    const groups = modelsGroupsRef.current;
     const idx = modelsSelectedRef.current;
-    if (!list.length) return;
-    const name = list[idx];
+    if (!groups.length) return;
+    const name = modelId(groups[idx], modelsEffortRef.current[idx] ?? 0);
     try {
       await agy.setModel(name);
       setModelsDefault(name);
@@ -420,10 +454,19 @@ function App() {
     // Inside the Models selection list
     if (m === 'models_select') {
       if (key.escape || key.tab) { setMode('menu'); return; }
-      const len = modelsListRef.current.length;
+      const groups = modelsGroupsRef.current;
+      const len = groups.length;
       if (len > 0) {
         if (key.upArrow) setModelsSelected(s => (s - 1 + len) % len);
         if (key.downArrow) setModelsSelected(s => (s + 1) % len);
+        if (key.leftArrow || key.rightArrow) {
+          const gi = modelsSelectedRef.current;
+          const n = groups[gi]?.efforts.length ?? 0;
+          if (n > 1) {
+            const step = key.rightArrow ? 1 : -1;
+            setModelsEffort(es => es.map((e, i) => (i === gi ? (e + step + n) % n : e)));
+          }
+        }
       }
       if (key.return) doSetModel();
       return;
@@ -538,7 +581,7 @@ function App() {
     if (mode === 'sessions_delete_confirm') return '← → select · Enter confirm · Esc cancel';
     if (mode === 'menu') return '← → switch · Enter/↓ open · q quit';
     if (activeTab === 'credential') return '↑↓ select · Enter run · Esc back · q quit';
-    if (activeTab === 'models')     return '↑↓ select · Enter set default · Esc back · q quit';
+    if (activeTab === 'models')     return '↑↓ model · ←→ effort · Enter set default · Esc back · q quit';
     if (activeTab === 'context')    return 'r reload · Esc back · q quit';
     if (activeTab === 'sessions' && mode === 'sessions_content') return '↑↓ scroll · PgUp/PgDn page · Tab/Esc back · q quit';
     if (activeTab === 'sessions')   return '↑↓ select · →/Enter view · Del delete · r reload · Esc back · q quit';
@@ -599,15 +642,18 @@ function App() {
   } else if (activeTab === 'models' && mode !== 'exit_confirm' && mode !== 'exiting') {
     // Full-width body: models list.
     const body = [];
-    if (modelsList.length === 0) {
+    if (modelsGroups.length === 0) {
       body.push(<Text dimColor> No models loaded. Press Enter/↓ on the MODELS tab to fetch.</Text>);
     } else {
-      for (let i = 0; i < modelsList.length; i++) {
-        const name = modelsList[i];
+      const nameW = Math.max(...modelsGroups.map(g => g.base.length)) + 2;
+      for (let i = 0; i < modelsGroups.length; i++) {
+        const g = modelsGroups[i];
+        const eIdx = modelsEffort[i] ?? 0;
         const isCursor = mode === 'models_select' && modelsSelected === i;
-        const isDefault = name === modelsDefault;
+        const isDefault = modelId(g, eIdx) === modelsDefault;
         const prefix = isDefault ? '● ' : '  ';
-        const label = prefix + name;
+        const efforts = g.efforts.map((e, j) => (j === eIdx ? `‹${e}›` : ` ${e} `)).join(' ');
+        const label = prefix + g.base.padEnd(nameW) + efforts;
         if (isCursor) {
           body.push(<Text backgroundColor="cyan" color="black">{padEndDisplay(' ' + label, inner)}</Text>);
         } else {
