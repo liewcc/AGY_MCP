@@ -372,7 +372,7 @@ function App() {
       const r = await agy.quota();
       if (r.quota) {
         const g = r.quota.gemini || {}, c = r.quota.claude_gpt || {};
-        const email = (cred?.email) ? cred.email : null;
+        const email = (cred?.email && cred.email !== '(not signed in)' && cred.email !== 'not logged in') ? cred.email : null;
         if (email) {
           cache = { ...cache, [email]: {
             last_updated: Math.floor(Date.now() / 1000),
@@ -861,7 +861,7 @@ function App() {
       body.push(<Text dimColor> {padEndDisplay('', EMAILW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}{padCenterDisplay('5 hour', CELLW)}{padCenterDisplay('weekly', CELLW)}</Text>);
       body.push(<Text dimColor> {'─'.repeat(Math.min(EMAILW + CELLW * 4, inner - 2))}</Text>);
       const activeEmail = (loggedIn && cred?.email) ? cred.email : null;
-      const others = Object.keys(profilesCache).filter((k) => k !== activeEmail && k !== 'not logged in');
+      const others = Object.keys(profilesCache).filter((k) => k !== activeEmail && k !== 'not logged in' && k !== '(not signed in)');
       const ordered = (activeEmail ? [activeEmail] : []).concat(others);
       if (ordered.length === 0) {
         body.push(<Text dimColor> No accounts recorded yet — press r to load the current account's quota.</Text>);
